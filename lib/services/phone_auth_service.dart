@@ -8,6 +8,7 @@ import '../app_navigator.dart';
 import '../stores/hotel_settings_store.dart';
 import 'hotel_data_buffer.dart';
 import 'hotel_firestore_service.dart';
+import 'push_notification_service.dart';
 
 class PhoneAuthSession {
   static String? uid;
@@ -118,6 +119,8 @@ class PhoneAuthService {
     debugPrint(
       '[PHONE_AUTH] signOut auth-only; hotel prefs and businessId cache kept',
     );
+    // Stop room notifications to this phone while still signed in.
+    await PushNotificationService.instance.unregister();
     PhoneAuthSession.clear();
     signupDraft = null;
     if (HotelDataBuffer.cloudOnly) HotelDataBuffer.clearSession();

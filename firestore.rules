@@ -104,6 +104,19 @@ service cloud.firestore {
         allow read: if canReadBusiness(businessId);
         allow write: if false;
       }
+      // Push tokens of the owner's phones (room notifications). Only the
+      // owner can register or remove a device; the server reads them.
+      match /devices/{deviceId} {
+        allow read: if isBusinessOwner(businessId);
+        allow create, update: if isBusinessOwner(businessId)
+          && request.resource.data.keys().hasOnly(['token', 'platform', 'ownerUid', 'updatedAt'])
+          && request.resource.data.token is string
+          && request.resource.data.token.size() > 20
+          && request.resource.data.token.size() < 4096
+          && request.resource.data.platform in ['android', 'ios', 'web']
+          && request.resource.data.ownerUid == request.auth.uid;
+        allow delete: if isBusinessOwner(businessId);
+      }
       match /rooms/{roomId} {
         allow read: if canReadBusiness(businessId);
         allow create, update: if isLicensedOwner(businessId)

@@ -12,6 +12,7 @@ import 'firebase_options.dart';
 import 'screens/cloud_gate.dart';
 import 'screens/splash_screen.dart';
 import 'services/license_service.dart';
+import 'services/push_notification_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -34,6 +35,10 @@ Future<void> main() async {
         debugPrint('App Check provider initialization failed: ${error.code}');
       }
       firebaseReady = true;
+      // Room notifications: foreground banner + background/closed handler.
+      await PushNotificationService.instance.start().catchError(
+        (Object error) => debugPrint('Push setup failed: $error'),
+      );
     } catch (error) {
       debugPrint('Firebase init failed: $error');
     }

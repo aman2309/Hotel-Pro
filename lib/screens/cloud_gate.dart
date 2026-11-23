@@ -18,6 +18,7 @@ import '../stores/expense_store.dart';
 import '../stores/hotel_settings_store.dart';
 import 'hotel_auth_screen.dart';
 import 'room_dashboard.dart';
+import '../services/push_notification_service.dart';
 
 enum _GatePhase { loading, login, failed, expired, ready, desktop }
 
@@ -116,6 +117,11 @@ class _CloudGateState extends State<CloudGate> {
         return;
       }
       PhoneAuthSession.businessId = account.businessId;
+      unawaited(
+        PushNotificationService.instance.registerForBusiness(
+          account.businessId,
+        ),
+      );
       try {
         await HotelOnboardingService.instance.provisionAfterLogin(
           account.businessId,

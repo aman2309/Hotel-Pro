@@ -190,3 +190,24 @@ exports.getGuestPhoto = onCall({region: 'asia-south1', maxInstances: 10, memory:
   if (result.error) throw new HttpsError(result.error, 'Photo is not available');
   return result;
 });
+
+// Push notification to the hotel's devices when a room's status changes.
+const {onDocumentWritten} = require('firebase-functions/v2/firestore');
+const {getMessaging} = require('firebase-admin/messaging');
+const roomNotifications = require('./room_notifications');
+exports.notifyRoomChange = onDocumentWritten(
+  {document: 'businesses/{businessId}/rooms/{roomId}', region: 'asia-south1', maxInstances: 10, retry: false},
+  async (event) => {
+    const change = roomNotifications.describeRoomChange(
+      event.data?.before?.data() || null, event.data?.after?.data() || null);
+    if (!change) return;
+    try {
+      await roomNotifications.notifyBusinessDevices({
+        db: getFirestore(), messaging: getMessaging(),
+        businessId: event.params.businessId, roomId: event.params.roomId, change,
+      });
+    } catch (error) {
+      console.error('Room notification failed', {businessId: event.params.businessId,
+        roomId: event.params.roomId, error: String(error)});
+    }
+  });

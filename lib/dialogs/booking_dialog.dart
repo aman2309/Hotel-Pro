@@ -17,6 +17,7 @@ import '../services/hotel_photo_storage_service.dart';
 import '../services/hotel_photo_upload_debug.dart';
 import '../services/id_card_ocr.dart';
 import '../stores/customer_store.dart';
+import '../widgets/membership_expired_dialog.dart';
 
 Future<bool?> showBookingDialog(
   BuildContext context,
@@ -652,9 +653,12 @@ Future<bool?> showBookingDialog(
             } catch (error) {
               if (dialogContext.mounted) {
                 bookingError(
-                  error is StateError
-                      ? error.message.toString()
-                      : 'Could not save booking. Check your connection and retry.',
+                  friendlySaveError(
+                    error,
+                    error is StateError
+                        ? error.message.toString()
+                        : 'Could not save booking. Check your connection and retry.',
+                  ),
                 );
                 debugPrint('[BOOKING] Save failed: $error');
               }

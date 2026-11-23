@@ -39,6 +39,7 @@ import '../dialogs/fresh_hotel_start_dialog.dart';
 import '../dialogs/hotel_settings_dialog.dart';
 import '../services/license_service.dart';
 import '../widgets/trial_banner.dart';
+import '../widgets/membership_expired_dialog.dart';
 
 class RoomDashboard extends StatefulWidget {
   const RoomDashboard({super.key});
@@ -185,8 +186,9 @@ class _RoomDashboardState extends State<RoomDashboard>
   }
 
   void _showSaveResult() {
-    final String? message = HotelCloudSyncService.instance.lastError;
-    if (message == null || !mounted) return;
+    final String? raw = HotelCloudSyncService.instance.lastError;
+    if (raw == null || !mounted) return;
+    final String message = friendlySaveError(raw, raw);
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(SnackBar(content: Text(message)));
@@ -1087,13 +1089,22 @@ class _RoomDashboardState extends State<RoomDashboard>
   }
 
   Future<void> openRoom(Room room) async {
+    // A booked room still opens so the owner can view the stay; every other
+    // room action saves, so stop early with a clear membership message.
+    if (liveRoom(room).status != "BOOKED" &&
+        !await ensureMembershipActive(
+          context,
+          onActivated: _reloadAfterCloudApply,
+        )) {
+      return;
+    }
     try {
       await _runRoomAction(() => _openRoom(room));
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(error.toString())));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(friendlySaveError(error, error.toString()))),
+        );
       }
     }
   }
@@ -1974,6 +1985,12 @@ class _RoomDashboardState extends State<RoomDashboard>
   }
 
   Future<void> _manageSelectedRoom(Room room, {required bool delete}) async {
+    if (!await ensureMembershipActive(
+      context,
+      onActivated: _reloadAfterCloudApply,
+    )) {
+      return;
+    }
     try {
       final current = liveRoom(room);
       if (!rooms.contains(current)) {
@@ -1984,9 +2001,9 @@ class _RoomDashboardState extends State<RoomDashboard>
       );
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(error.toString())));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(friendlySaveError(error, error.toString()))),
+        );
       }
     }
   }
@@ -2005,13 +2022,19 @@ class _RoomDashboardState extends State<RoomDashboard>
       }.contains(action)) {
         await _handleMenuAction(action);
       } else {
+        if (!await ensureMembershipActive(
+          context,
+          onActivated: _reloadAfterCloudApply,
+        )) {
+          return;
+        }
         await _runRoomAction(() => _handleMenuAction(action));
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(error.toString())));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(friendlySaveError(error, error.toString()))),
+        );
       }
     }
   }
