@@ -7,6 +7,7 @@ import '../widgets/future_booking_badge.dart';
 import '../widgets/custom_bottom_sheet.dart';
 import '../dialogs/reports_dialog.dart';
 import '../widgets/hotel_cloud_status_chip.dart';
+import '../widgets/settings_footer.dart';
 
 class HotelDashboardView extends StatefulWidget {
   const HotelDashboardView({
@@ -542,6 +543,9 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
                   ].contains(a.$1),
                 ))
                   _settingsTile(a.$1, a.$2, a.$3),
+                const SizedBox(height: 8),
+                const UseOnLaptopCard(),
+                const AppCreditFooter(),
               ],
             ),
           ),
