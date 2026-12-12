@@ -63,14 +63,35 @@ function dateMs(raw) {
   if(typeof raw === 'number') return raw;
   const n=Date.parse(raw || '');return Number.isNaN(n)?null:n;
 }
+// Payment mode buckets, matching the app's Reports screen.
+function paymentBucket(mode) {
+  const m=String(mode||'').trim().toLowerCase();
+  if(m==='cash') return 'cash';
+  if(m==='upi') return 'upi';
+  if(m==='card') return 'card';
+  if(m==='bank transfer') return 'bankTransfer';
+  if(m==='oyo / online'||m==='oyo'||m==='online') return 'online';
+  return 'other';
+}
+function addPayments(byMode, b) {
+  const total=Number(b.totalBill)||0, advance=Number(b.advance)||0;
+  const add=(mode,amount)=>{if(amount>0) byMode[paymentBucket(mode)]+=amount;};
+  add(b.advancePaymentMode||b.paymentMode,advance);
+  let parts=0;
+  for(const p of Array.isArray(b.partPayments)?b.partPayments:[]) {
+    const amount=Number(p?.amount)||0;parts+=amount;add(p?.paymentMode,amount);
+  }
+  add(b.paymentMode,total-advance-parts);
+}
 function analytics(bills, expenses, from = 0, to = Date.now()) {
   const series=new Map();
+  const byMode={cash:0,upi:0,card:0,bankTransfer:0,online:0,other:0};
   let billed=0,spent=0,stays=0,stayMinutes=0;
   for(const b of bills.filter(b=>!b.deleted)) {
     const day=dateMs(b.checkoutTime ?? b.bookingTime ?? b.bookingDate);
     if(day===null||day<from||day>to) continue;
     const amount=Number(b.totalBill)||0;
-    billed+=amount;stays++;
+    billed+=amount;stays++;addPayments(byMode,b);
     stayMinutes+=Number(b.stayDurationMinutes)||0;
     const key=new Date(day).toISOString().slice(0,7);
     const p=series.get(key)||{month:key,billed:0,expenses:0};p.billed+=amount;series.set(key,p);
@@ -82,7 +103,7 @@ function analytics(bills, expenses, from = 0, to = Date.now()) {
     const key=new Date(day).toISOString().slice(0,7);
     const p=series.get(key)||{month:key,billed:0,expenses:0};p.expenses+=amount;series.set(key,p);
   }
-  return {billed,expenses:spent,net:billed-spent,completedStays:stays,stayMinutes,
+  return {billed,expenses:spent,net:billed-spent,completedStays:stays,stayMinutes,payments:byMode,
     series:[...series.values()].sort((a,b)=>a.month.localeCompare(b.month))};
 }
 async function hotelDetails(db,actor,input) {

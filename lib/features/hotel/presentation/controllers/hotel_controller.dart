@@ -154,7 +154,7 @@ class HotelController extends GetxController {
       return 'Firestore permission denied. Check the hotel license.';
     }
     if (text.contains('unavailable') || text.contains('network')) {
-      return 'Could not save to Firebase. Check your connection and try again.';
+      return 'Could not save. Check your connection and try again.';
     }
     if (text.contains('unauthenticated')) {
       return 'Please sign in again to reach hotel cloud data.';

@@ -187,7 +187,28 @@ exports.getGuestPhoto = onCall({region: 'asia-south1', maxInstances: 10, memory:
     isAdmin: request.auth?.token?.admin === true,
     path: request.data?.path,
   });
-  if (result.error) throw new HttpsError(result.error, 'Photo is not available');
+  if (result.error) {
+    // An empty path is the app's warm-up ping; don't log it as a failure.
+    if (request.data?.path) console.warn('getGuestPhoto failed', {reason: result.error, path: request.data.path});
+    throw new HttpsError(result.error, 'Photo is not available');
+  }
+  return result;
+});
+
+// Saved guest details + both ID photos for a mobile number (booking form).
+exports.lookupGuest = onCall({region: 'asia-south1', maxInstances: 10, memory: '512MiB'}, async request => {
+  const result = await guestPhoto.lookupGuestByMobile({
+    db: getFirestore(),
+    bucket: getStorage().bucket('yankees-hotel-pro.firebasestorage.app'),
+    uid: request.auth?.uid,
+    isAdmin: request.auth?.token?.admin === true,
+    businessId: request.data?.businessId,
+    mobile: request.data?.mobile,
+  });
+  if (result.error) {
+    if (request.data?.mobile) console.warn('lookupGuest failed', {reason: result.error});
+    throw new HttpsError(result.error, 'Guest lookup failed');
+  }
   return result;
 });
 

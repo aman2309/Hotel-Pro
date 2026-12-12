@@ -122,6 +122,7 @@ Map<String, int> _calculateTotals(List<BillRecord> bills) {
   int upi = 0;
   int card = 0;
   int bankTransfer = 0;
+  int online = 0;
 
   for (final BillRecord bill in bills) {
     final int gst = _billGstAmount(bill);
@@ -143,6 +144,8 @@ Map<String, int> _calculateTotals(List<BillRecord> bills) {
         card += amount;
       } else if (mode == "bank transfer") {
         bankTransfer += amount;
+      } else if (mode == "oyo / online" || mode == "oyo" || mode == "online") {
+        online += amount;
       }
     }
 
@@ -181,6 +184,7 @@ Map<String, int> _calculateTotals(List<BillRecord> bills) {
     "upi": upi,
     "card": card,
     "bankTransfer": bankTransfer,
+    "online": online,
   };
 }
 
@@ -420,6 +424,7 @@ Future<void> _printReport(
             summaryLine("UPI", "Rs. ${totals["upi"]}"),
             summaryLine("CARD", "Rs. ${totals["card"]}"),
             summaryLine("BANK TRANSFER", "Rs. ${totals["bankTransfer"]}"),
+            summaryLine("OYO / ONLINE", "Rs. ${totals["online"]}"),
             pw.SizedBox(height: 12),
             pw.Divider(),
             pw.Text(
@@ -611,7 +616,7 @@ Widget _billTile(BuildContext dialogContext, BillRecord bill) {
                     ),
                   ),
                   Text(
-                    "${bill.billNumber} · ${_formatDateTime(bill.checkoutTime)}",
+                    "${displayBillNumber(bill.billNumber)} · ${_formatDateTime(bill.checkoutTime)}",
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
@@ -893,6 +898,11 @@ class _ReportsPanelState extends State<ReportsPanel> {
               "Bank transfer",
               totals["bankTransfer"]!,
               Icons.account_balance_rounded,
+            ),
+            _paymentRow(
+              "OYO / Online booking",
+              totals["online"]!,
+              Icons.travel_explore_rounded,
             ),
           ],
         ),

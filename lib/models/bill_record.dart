@@ -29,6 +29,8 @@ class BillRecord {
 
   String paymentMode;
   bool applyGst;
+  // Customer's GSTIN for a GST invoice (optional).
+  String customerGstNumber;
 
   BillRecord({
     required this.billNumber,
@@ -53,6 +55,7 @@ class BillRecord {
     required this.balance,
     required this.paymentMode,
     this.applyGst = false,
+    this.customerGstNumber = "",
   });
 
   String stayDurationLabel([DateTime? now]) =>
@@ -87,6 +90,7 @@ class BillRecord {
       "balance": balance,
       "paymentMode": paymentMode,
       "applyGst": applyGst,
+      "customerGstNumber": customerGstNumber,
     };
   }
 
@@ -126,6 +130,7 @@ class BillRecord {
       balance: json["balance"] as int? ?? 0,
       paymentMode: json["paymentMode"]?.toString() ?? "",
       applyGst: json["applyGst"] as bool? ?? false,
+      customerGstNumber: json["customerGstNumber"]?.toString() ?? "",
     );
   }
 }

@@ -3,8 +3,10 @@ import 'package:flutter/material.dart';
 import '../services/hotel_cloud_sync_service.dart';
 import '../stores/hotel_settings_store.dart';
 import '../theme/custom_colors.dart';
+import 'custom_bottom_sheet.dart';
 import 'custom_button.dart';
 import 'custom_text_field.dart';
+import 'date_time_field.dart';
 
 /// Shared hotel profile editor, embedded in Settings or the legacy sheet entry.
 class HotelSettingsForm extends StatefulWidget {
@@ -24,6 +26,40 @@ class _HotelSettingsFormState extends State<HotelSettingsForm> {
   final _tax = TextEditingController();
   final _password = TextEditingController();
   bool _busy = false, _dirty = false;
+  // Minutes after midnight.
+  int _checkIn = HotelSettingsStore.checkInMinutes;
+  int _checkOut = HotelSettingsStore.checkOutMinutes;
+
+  static String _clock(int minutes) =>
+      '${(minutes ~/ 60).toString().padLeft(2, '0')}:'
+      '${(minutes % 60).toString().padLeft(2, '0')}';
+
+  static String _label(int minutes) {
+    final h = minutes ~/ 60, m = minutes % 60;
+    final hour = h % 12 == 0 ? 12 : h % 12;
+    return '$hour:${m.toString().padLeft(2, '0')} ${h < 12 ? 'AM' : 'PM'}';
+  }
+
+  Future<void> _pickTime(bool checkIn) async {
+    final current = checkIn ? _checkIn : _checkOut;
+    final picked = await showCustomTimeSheet(
+      context: context,
+      initialTime: TimeOfDay(hour: current ~/ 60, minute: current % 60),
+      title: checkIn ? 'Hotel check-in time' : 'Hotel check-out time',
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _dirty = true;
+      _success = null;
+      final value = picked.hour * 60 + picked.minute;
+      if (checkIn) {
+        _checkIn = value;
+      } else {
+        _checkOut = value;
+      }
+    });
+  }
+
   String? _error, _success;
   @override
   void initState() {
@@ -53,6 +89,8 @@ class _HotelSettingsFormState extends State<HotelSettingsForm> {
     for (var i = 0; i < fields.length; i++) {
       if (fields[i].text != values[i]) fields[i].text = values[i];
     }
+    _checkIn = HotelSettingsStore.checkInMinutes;
+    _checkOut = HotelSettingsStore.checkOutMinutes;
   }
 
   @override
@@ -99,6 +137,8 @@ class _HotelSettingsFormState extends State<HotelSettingsForm> {
         gstNumberValue: _gst.text,
         gstTaxRateValue: double.parse(_tax.text.trim()),
         adminPasswordValue: _password.text,
+        checkInTimeValue: _clock(_checkIn),
+        checkOutTimeValue: _clock(_checkOut),
       );
       if (!mounted) return;
       setState(() {
@@ -186,6 +226,30 @@ class _HotelSettingsFormState extends State<HotelSettingsForm> {
                     ? 'Enter a tax rate between 0 and 100'
                     : null;
               },
+            ),
+            DateTimeField(
+              label: 'Check-in time',
+              value: _label(_checkIn),
+              icon: Icons.login_rounded,
+              onTap: () {
+                if (!_busy) _pickTime(true);
+              },
+            ),
+            DateTimeField(
+              label: 'Check-out time',
+              value: _label(_checkOut),
+              icon: Icons.logout_rounded,
+              onTap: () {
+                if (!_busy) _pickTime(false);
+              },
+            ),
+            const Padding(
+              padding: EdgeInsets.only(bottom: 12),
+              child: Text(
+                'Bills count one day for every check-out time the guest '
+                'stays past. New bookings use these times by default.',
+                style: TextStyle(fontSize: 12, color: CustomColors.muted),
+              ),
             ),
             // CustomTextField(
             //   controller: _password,

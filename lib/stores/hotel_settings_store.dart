@@ -3,6 +3,7 @@ import 'dart:async';
 import '../services/hotel_data_buffer.dart';
 
 import '../services/hotel_cloud_sync_service.dart';
+import '../utils/stay_duration.dart' as stay;
 
 class HotelSettingsStore {
   static const String _hotelNameKey = "hotel_name";
@@ -12,6 +13,8 @@ class HotelSettingsStore {
   static const String _gstNumberKey = "hotel_gst_number";
   static const String _gstTaxRateKey = "hotel_gst_tax_rate";
   static const String _adminPasswordKey = "hotel_admin_password";
+  static const String checkInTimeKey = "hotel_checkin_time";
+  static const String checkOutTimeKey = "hotel_checkout_time";
 
   static String hotelName = "Hotel";
   static String hotelAddress = "";
@@ -20,6 +23,22 @@ class HotelSettingsStore {
   static String gstNumber = "";
   static double gstTaxRate = 5;
   static String adminPassword = "HOTEL2026";
+  // Hotel's standard check-in / check-out time ("HH:mm"). Billing counts a
+  // new day each time a guest stays past the check-out time.
+  static String checkInTime = "12:00";
+  static String checkOutTime = "11:00";
+
+  static int get checkInMinutes => stay.parseClockMinutes(checkInTime, 720);
+  static int get checkOutMinutes => stay.parseClockMinutes(checkOutTime, 660);
+
+  /// Days to bill for a stay so far (or up to its checkout).
+  static int billableDays(DateTime? start, {DateTime? end, DateTime? now}) =>
+      stay.billableStayDays(
+        start,
+        end: end,
+        now: now,
+        checkoutMinutes: checkOutMinutes,
+      );
 
   static Future<void> resetToDefaults() async {
     await saveSettings(
@@ -89,6 +108,8 @@ class HotelSettingsStore {
         5;
 
     adminPassword = prefs.getString(_adminPasswordKey) ?? "HOTEL2026";
+    checkInTime = prefs.getString(checkInTimeKey) ?? "12:00";
+    checkOutTime = prefs.getString(checkOutTimeKey) ?? "11:00";
   }
 
   static Future<void> saveSettings({
@@ -99,6 +120,8 @@ class HotelSettingsStore {
     required String gstNumberValue,
     double? gstTaxRateValue,
     required String adminPasswordValue,
+    String? checkInTimeValue,
+    String? checkOutTimeValue,
   }) async {
     final HotelDataBuffer prefs = await HotelDataBuffer.getInstance();
 
@@ -111,6 +134,8 @@ class HotelSettingsStore {
       gstTaxRate = gstTaxRateValue.clamp(0, 100).toDouble();
     }
     adminPassword = adminPasswordValue;
+    if (checkInTimeValue != null) checkInTime = checkInTimeValue;
+    if (checkOutTimeValue != null) checkOutTime = checkOutTimeValue;
 
     await prefs.setString(_hotelNameKey, hotelName);
 
@@ -125,6 +150,8 @@ class HotelSettingsStore {
     await prefs.setDouble(_gstTaxRateKey, gstTaxRate);
 
     await prefs.setString(_adminPasswordKey, adminPassword);
+    await prefs.setString(checkInTimeKey, checkInTime);
+    await prefs.setString(checkOutTimeKey, checkOutTime);
     await HotelCloudSyncService.instance.notifyLocalChanged();
   }
 

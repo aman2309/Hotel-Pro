@@ -28,6 +28,11 @@ service cloud.firestore {
         (get(license).data.expiresAt is timestamp &&
           request.time < get(license).data.expiresAt) ||
         (get(license).data.activated != true &&
+          get(license).data.get('trialEndsAt', null) is timestamp &&
+          request.time < get(license).data.trialEndsAt) ||
+        // Legacy licenses without trialEndsAt: 10 days from trialStart.
+        (get(license).data.activated != true &&
+          !(get(license).data.get('trialEndsAt', null) is timestamp) &&
           get(license).data.trialStart is timestamp &&
           request.time < get(license).data.trialStart + duration.value(10, 'd'))
       );
@@ -44,6 +49,29 @@ service cloud.firestore {
         && request.resource.data.phoneNumber == ('+' + phoneKey)
         && getAfter(/databases/$(database)/documents/businesses/$(request.resource.data.businessId)).data.ownerUid == request.auth.uid;
       allow update, delete: if false;
+    }
+
+    // Membership plans and support contact: shown to everyone, edited by
+    // the super admin.
+    match /appConfig/membership {
+      allow read: if true;
+      allow write: if isAdmin()
+        && request.resource.data.keys().hasOnly(['plans', 'contactEmail', 'contactPhone', 'updatedAt'])
+        && request.resource.data.plans is list
+        && request.resource.data.plans.size() <= 30
+        && request.resource.data.contactEmail is string
+        && request.resource.data.contactEmail.size() <= 120
+        && request.resource.data.contactPhone is string
+        && request.resource.data.contactPhone.size() <= 40;
+    }
+
+    // YouTube tutorials shown in hotel Settings, managed by the super admin.
+    match /appConfig/tutorials {
+      allow read: if true;
+      allow write: if isAdmin()
+        && request.resource.data.keys().hasOnly(['items', 'updatedAt'])
+        && request.resource.data.items is list
+        && request.resource.data.items.size() <= 100;
     }
 
     match /adminAuditLogs/{entryId} {

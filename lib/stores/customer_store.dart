@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import '../services/hotel_data_buffer.dart';
 
+import '../models/bill_record.dart';
 import '../models/customer.dart';
 import '../services/hotel_record_ids.dart';
 import '../services/cloud_sync_service.dart';
@@ -179,6 +180,56 @@ class CustomerStore {
     customer.stayHistory.add(Map<String, dynamic>.from(history));
 
     await _saveCustomersToDisk();
+  }
+
+  /// Keep the guest's stay history in step with an edited bill.
+  static Future<void> updateStayForBill(
+    String oldMobile,
+    BillRecord bill,
+  ) async {
+    Map<String, dynamic>? previous;
+    for (final customer in customers) {
+      final i = customer.stayHistory.indexWhere(
+        (stay) => stay['billNumber'] == bill.billNumber,
+      );
+      if (i < 0) continue;
+      previous ??= customer.stayHistory[i];
+      customer.stayHistory.removeAt(i);
+    }
+    final target = findByMobile(bill.mobile) ?? findByMobile(oldMobile);
+    if (target != null) {
+      target.stayHistory.add({
+        ...?previous,
+        "billNumber": bill.billNumber,
+        "roomNumber": bill.roomNumber,
+        "bookingDate": bill.bookingDate?.toIso8601String(),
+        "bookingTime": bill.bookingTime?.toIso8601String(),
+        "checkoutTime": bill.checkoutTime?.toIso8601String(),
+        "stayDurationMinutes": bill.finalStayMinutes,
+        "roomRate": bill.roomRate,
+        "days": bill.bookedDays,
+        "roomBill": bill.roomBill,
+        "extraCharges": bill.extraCharges,
+        "charges": List<Map<String, dynamic>>.from(bill.charges),
+        "totalBill": bill.totalBill,
+        "discount": bill.discount,
+        "advance": bill.advance,
+        "balance": bill.balance,
+        "paymentMode": bill.paymentMode,
+      });
+    }
+    await _saveCustomersToDisk();
+  }
+
+  /// Drop a deleted bill from every guest's stay history.
+  static Future<void> removeStayForBill(String billNumber) async {
+    var changed = false;
+    for (final customer in customers) {
+      final before = customer.stayHistory.length;
+      customer.stayHistory.removeWhere((s) => s['billNumber'] == billNumber);
+      changed |= customer.stayHistory.length != before;
+    }
+    if (changed) await _saveCustomersToDisk();
   }
 
   static Future<void> _saveCustomersToDisk() async {

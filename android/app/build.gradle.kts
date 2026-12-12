@@ -47,6 +47,11 @@ android {
         }
     }
 
+    // AGP 9 lint crashes on JDK 17 (List.removeLast); skip lint-vital on release.
+    lint {
+        checkReleaseBuilds = false
+    }
+
     buildTypes {
         release {
             signingConfig =

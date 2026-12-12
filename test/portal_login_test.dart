@@ -22,7 +22,7 @@ void main() {
         home: AdminLogin(hotelMode: true, phoneService: phone),
       ),
     );
-    expect(find.text('YOUR HOTEL WORKSPACE'), findsOneWidget);
+    expect(find.text('HOTEL WORKSPACE'), findsOneWidget);
     expect(find.text('+91'), findsOneWidget);
     expect(find.text('Super Admin'), findsNothing);
     expect(find.text('Admin email'), findsNothing);
@@ -54,7 +54,7 @@ void main() {
     expect(find.text('ADMIN WORKSPACE'), findsOneWidget);
     expect(find.text('Hotel Login'), findsNothing);
     expect(find.text('Mobile number'), findsNothing);
-    expect(find.text('New to Hotel Pro? Create account'), findsNothing);
+    expect(find.text('Create your hotel account'), findsNothing);
     await tester.enterText(
       find.widgetWithText(TextFormField, 'Admin email'),
       'cloud@admin.com',

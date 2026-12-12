@@ -239,14 +239,13 @@ class HotelCloudSyncService extends ChangeNotifier {
       await photos.syncPending(reason: 'confirmed-save');
       if (photos.hasPendingUploadFailure) {
         lastError =
-            'Hotel records are saved in Firebase. Photo upload is pending; keep the app open and refresh to retry.';
+            'Hotel records are saved. Photo upload is pending; keep the app open and refresh to retry.';
         status = HotelCloudStatus.error;
         notifyListeners();
       }
       return;
     }
-    final message =
-        lastError ?? 'Could not save to Firebase. Check internet and retry.';
+    final message = lastError ?? 'Could not save. Check internet and retry.';
     final state = await _readState();
     final failure = state['conflicts'] != null
         ? 'Another device changed this record. Please refresh and try again.'
@@ -306,6 +305,21 @@ class HotelCloudSyncService extends ChangeNotifier {
             ),
       );
     }
+  }
+
+  /// Records removed on purpose (e.g. a bill deleted from History): the
+  /// cloud copies are marked deleted on the next sync.
+  Future<void> registerDeletions(List<String> paths) async {
+    if (!_bootstrapped || !isReady || paths.isEmpty) return;
+    await _journal(() async {
+      final state = await _readState();
+      final all = List<String>.from(state['explicitDeletes'] as List? ?? []);
+      for (final path in paths) {
+        if (!all.contains(path)) all.add(path);
+      }
+      state['explicitDeletes'] = all;
+      await _writeState(state);
+    });
   }
 
   Future<void> registerExpenseDeletion(String expenseId) async {
@@ -418,6 +432,9 @@ class HotelCloudSyncService extends ChangeNotifier {
           local: local,
           baseline: _strings(state['baseline']),
           remoteBaseline: _strings(state['remoteBaseline']),
+          explicitDeletes: Set<String>.from(
+            state['explicitDeletes'] as List? ?? const [],
+          ),
         );
         if (changes.isEmpty && state['desired'] == null) return;
         state['desired'] = local;
@@ -455,6 +472,9 @@ class HotelCloudSyncService extends ChangeNotifier {
           local: desired,
           baseline: _strings(state['baseline']),
           remoteBaseline: _strings(state['remoteBaseline']),
+          explicitDeletes: Set<String>.from(
+            state['explicitDeletes'] as List? ?? const [],
+          ),
         );
         status = HotelCloudStatus.syncing;
         notifyListeners();
@@ -787,6 +807,14 @@ class HotelCloudSyncService extends ChangeNotifier {
           'hotel_admin_password',
           localSettings['hotel_admin_password']?.toString() ?? 'HOTEL2026',
         );
+        await prefs.setString(
+          'hotel_checkin_time',
+          localSettings['hotel_checkin_time']?.toString() ?? '12:00',
+        );
+        await prefs.setString(
+          'hotel_checkout_time',
+          localSettings['hotel_checkout_time']?.toString() ?? '11:00',
+        );
       }
 
       debugPrint('[CLOUD_RESTORE] customers restored count=${guests.length}');
@@ -860,6 +888,9 @@ class HotelCloudSyncService extends ChangeNotifier {
             5,
         'hotel_admin_password':
             prefs.getString('hotel_admin_password') ?? 'HOTEL2026',
+        'hotel_checkin_time': prefs.getString('hotel_checkin_time') ?? '12:00',
+        'hotel_checkout_time':
+            prefs.getString('hotel_checkout_time') ?? '11:00',
       },
     );
   }

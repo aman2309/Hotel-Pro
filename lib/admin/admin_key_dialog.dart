@@ -1,16 +1,15 @@
 import 'package:flutter/material.dart';
 import '../theme/custom_colors.dart';
 import '../widgets/hotel_ui.dart';
+import '../services/membership_config.dart';
 import 'admin_api.dart';
 import 'admin_dialog.dart';
 
-/// Membership plans sold by the admin. Prices mirror PLANS in
-/// cloud/functions/license_keys.js, which is the source of truth.
-const adminPlans = [
-  ('1m', '1 month', 1000),
-  ('3m', '3 months', 2500),
-  ('6m', '6 months', 5000),
-  ('12m', '12 months', 10000),
+/// Membership plans the admin manages under Plans & contact. The server
+/// reads the same list and fixes the price recorded for revenue.
+List<(String, String, int)> get adminPlans => [
+  for (final p in MembershipConfigService.instance.config.value.plans)
+    (p.id, p.label, p.amount),
 ];
 
 class AdminKeyDialog extends StatefulWidget {
@@ -34,6 +33,14 @@ class _AdminKeyDialogState extends State<AdminKeyDialog> {
   bool _paid = false;
   String? _error;
   bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    MembershipConfigService.instance.load().then((_) {
+      if (mounted) setState(() {});
+    });
+  }
 
   (String, String, int)? get _plan =>
       adminPlans.where((p) => p.$1 == _planId).firstOrNull;

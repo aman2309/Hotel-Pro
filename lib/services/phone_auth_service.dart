@@ -89,6 +89,25 @@ class PhoneAuthService {
   /// sign-in may create a new hotel; login always clears it.
   Map<String, String>? signupDraft;
 
+  /// True while a verified number with no hotel is asked for owner and
+  /// hotel name (one login for new and existing hotels).
+  final ValueNotifier<bool> needsSetup = ValueNotifier<bool>(false);
+  Completer<Map<String, String>?>? _setupCompleter;
+
+  /// Setup form submitted: continue the login and create the hotel.
+  void completeSetup({required String ownerName, required String hotelName}) {
+    final c = _setupCompleter;
+    if (c == null || c.isCompleted) return;
+    c.complete({'ownerName': ownerName, 'hotelName': hotelName});
+  }
+
+  /// Setup abandoned: sign the number out and go back to login.
+  void cancelSetup() {
+    final c = _setupCompleter;
+    if (c == null || c.isCompleted) return;
+    c.complete(null);
+  }
+
   /// True while an OTP is being exchanged and the hotel mapped.
   /// Gates keep the login form on screen until this finishes.
   final ValueNotifier<bool> signingIn = ValueNotifier<bool>(false);
@@ -266,11 +285,41 @@ class PhoneAuthService {
         await _claimLegacyHotel()) {
       account = await firestore.ensureOwnerBusiness(signedIn);
     }
+    // New number: ask for hotel details here, then create the hotel.
+    if ((account == null || firestore.lastError != null) &&
+        !isSignup &&
+        !claimed &&
+        (firestore.lastError ?? '').contains('No hotel account found')) {
+      final completer = Completer<Map<String, String>?>();
+      _setupCompleter = completer;
+      needsSetup.value = true;
+      final details = await completer.future;
+      _setupCompleter = null;
+      needsSetup.value = false;
+      if (details == null) {
+        await signOutAuthOnly();
+        throw StateError('Login cancelled. Enter your mobile number again.');
+      }
+      final owner = (details['ownerName'] ?? '').trim();
+      final hotel = (details['hotelName'] ?? '').trim();
+      if (hotel.isNotEmpty) HotelSettingsStore.hotelName = hotel;
+      final User current = _auth.currentUser ?? user;
+      if (owner.isNotEmpty && current.displayName != owner) {
+        await current.updateDisplayName(owner);
+        await current.reload();
+      }
+      firestore.lastError = null;
+      account = await firestore.ensureOwnerBusiness(
+        _auth.currentUser ?? current,
+        allowCreate: true,
+        contactPhone: user.phoneNumber,
+      );
+    }
     PhoneAuthSession.businessId = account?.businessId;
     if (account == null || HotelFirestoreService.instance.lastError != null) {
       final message =
           HotelFirestoreService.instance.lastError ??
-          'Create your account using Sign up first.';
+          'Could not open your hotel. Please try again.';
       await signOutAuthOnly();
       throw StateError(message);
     }

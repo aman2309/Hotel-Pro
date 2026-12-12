@@ -91,10 +91,11 @@ class IdCardOcr {
         .where((line) => line.isNotEmpty)
         .toList();
 
+    final String? name = _nameFrom(lines);
     return IdCardScan(
       idNumber: _idNumberFrom(rawText),
-      name: _nameFrom(lines),
-      address: _addressFrom(lines),
+      name: name,
+      address: _addressFrom(lines, name: name),
     );
   }
 
@@ -448,6 +449,10 @@ class IdCardOcr {
     if (RegExp(r'\d{1,4}\s*[/\-]').hasMatch(value) && value.length > 12) {
       return true;
     }
+    // "H No 12, Rampur, Bhopal" style: several comma-separated parts.
+    if (','.allMatches(value).length >= 2 && value.length >= 15) {
+      return true;
+    }
     int hits = 0;
     for (final String word in _placeWords) {
       if (lower.contains(word)) {
@@ -510,72 +515,119 @@ class IdCardOcr {
     ).hasMatch(lower);
   }
 
-  static String? _addressFrom(List<String> lines) {
-    int start = -1;
+  static final RegExp _addressLabel = RegExp(
+    r'^\s*(address|addr|add)\b\s*[:.\-]?\s*',
+    caseSensitive: false,
+  );
+  static final RegExp _hindiAddressLabel = RegExp(r'^\s*पता\s*[:.\-]?\s*');
+  static final RegExp _pinCode = RegExp(r'(?<![0-9])\d{3}\s?\d{3}(?![0-9])');
+
+  static int _latinLetters(String line) =>
+      RegExp(r'[A-Za-z]').allMatches(line).length;
+  static int _hindiLetters(String line) =>
+      RegExp(r'[\u0900-\u097F]').allMatches(line).length;
+
+  /// Lines that end an address block (card footer, ID numbers, contact).
+  static bool _endsAddress(String line) {
+    final String lower = line.toLowerCase();
+    return _isAadhaarLine(line) ||
+        RegExp(r'\bvid\b|virtual id').hasMatch(lower) ||
+        lower.contains('unique identification') ||
+        lower.contains('uidai') ||
+        lower.contains('help@') ||
+        lower.contains('www.') ||
+        lower.contains('1947') ||
+        lower.contains('aadhaar') ||
+        lower.contains('aadhar');
+  }
+
+  /// Lines inside an address block that are not part of the address.
+  static bool _skipInAddress(String line) {
+    final String lower = line.toLowerCase();
+    return _isGenderOrDob(line) ||
+        lower.contains('government') ||
+        lower.contains('govt') ||
+        lower.contains('bharat sarkar') ||
+        lower.contains('भारत सरकार') ||
+        RegExp(r'\b(mobile|mob|phone|ph)\b\s*[:.]?\s*\d').hasMatch(lower) ||
+        RegExp(r'^\d{10}$').hasMatch(line.replaceAll(RegExp(r'\s'), ''));
+  }
+
+  static String? _addressFrom(List<String> lines, {String? name}) {
+    // Prefer the English address (Aadhaar prints Hindi and English side by
+    // side); fall back to a relation line (S/O, W/O…), then the Hindi one.
+    int? english, hindi, relation;
     for (int i = 0; i < lines.length; i++) {
-      final String lower = lines[i].toLowerCase();
-      if (lower.contains('address') ||
-          lower.contains('पता') ||
-          _looksLikeRelation(lower)) {
-        start = i;
-        break;
+      final String line = lines[i];
+      if (english == null && _addressLabel.hasMatch(line)) english = i;
+      if (hindi == null && line.contains('पता')) hindi = i;
+      if (relation == null &&
+          _looksLikeRelation(line) &&
+          _latinLetters(line) >= _hindiLetters(line)) {
+        relation = i;
       }
     }
+    int start = english ?? relation ?? hindi ?? -1;
 
+    // No label: build the block backwards from the PIN code line.
     if (start < 0) {
       for (int i = 0; i < lines.length; i++) {
-        if (RegExp(r'\b\d{6}\b').hasMatch(lines[i]) &&
+        if (_pinCode.hasMatch(lines[i]) &&
             !_isAadhaarLine(lines[i]) &&
-            lines[i].replaceAll(RegExp(r'\d'), '').trim().length >= 6) {
-          start = i > 0 ? i - 1 : i;
+            lines[i].replaceAll(RegExp(r'[\d\s,.\-]'), '').length >= 3) {
+          start = i;
+          while (start > 0 &&
+              i - start < 4 &&
+              !_endsAddress(lines[start - 1]) &&
+              !_skipInAddress(lines[start - 1]) &&
+              !_isBoilerplate(lines[start - 1]) &&
+              _asPersonName(lines[start - 1]) != name) {
+            start--;
+          }
           break;
         }
       }
     }
+    if (start < 0) return null;
 
-    if (start < 0) {
-      return null;
-    }
+    final bool hindiBlock =
+        start == hindi && english == null && relation == null;
+    final String nameKey = (name ?? '').toUpperCase().replaceAll(
+      RegExp(r'[^A-Z\u0900-\u097F]'),
+      '',
+    );
 
     final List<String> collected = [];
-    for (int i = start; i < lines.length; i++) {
+    for (int i = start; i < lines.length && collected.length < 8; i++) {
       String line = lines[i].trim();
-      if (line.isEmpty ||
-          _isAadhaarLine(line) ||
-          _isBoilerplate(line) ||
-          _isGenderOrDob(line)) {
-        if (_isAadhaarLine(line) ||
-            line.toLowerCase().contains('unique identification')) {
-          break;
-        }
-        continue;
-      }
-
-      line = line.replaceFirst(
-        RegExp(r'^(address|पता)\s*[:.\-]?\s*', caseSensitive: false),
+      if (line.isEmpty) continue;
+      if (i > start && _endsAddress(line)) break;
+      line = line
+          .replaceFirst(_addressLabel, '')
+          .replaceFirst(_hindiAddressLabel, '')
+          .trim();
+      if (line.isEmpty || _skipInAddress(line)) continue;
+      // Keep to one script: the other language's copy of the same address.
+      final int latin = _latinLetters(line), deva = _hindiLetters(line);
+      if (!hindiBlock && deva > latin) continue;
+      if (hindiBlock && latin > deva && deva > 0) continue;
+      // The guest's own name line is not part of the address.
+      final String key = line.toUpperCase().replaceAll(
+        RegExp(r'[^A-Z\u0900-\u097F]'),
         '',
       );
-      if (line.isEmpty) {
-        continue;
-      }
-      if (!_looksLikeRelation(line) &&
-          !_looksLikeAddress(line) &&
-          _asPersonName(line) != null) {
-        continue;
-      }
+      if (nameKey.isNotEmpty && key == nameKey) continue;
 
       collected.add(line);
-      if (RegExp(r'\b\d{6}\b').hasMatch(line) ||
-          collected.join(' ').length > 220) {
-        break;
-      }
+      if (_pinCode.hasMatch(line) || collected.join(' ').length > 220) break;
     }
 
     final String text = collected
         .join(', ')
         .replaceAll(RegExp(r'\s+'), ' ')
-        .replaceAll(RegExp(r',\s*,+'), ',')
-        .replaceAll(RegExp(r'^[,\s]+|[,\s]+$'), '')
+        .replaceAll(RegExp(r'\s+,'), ',')
+        .replaceAll(RegExp(r',(\s*,)+'), ',')
+        .replaceAll(RegExp(r'^[,:\-\s]+|[,:\-\s]+$'), '')
         .trim();
 
     if (text.replaceAll(RegExp(r'[^A-Za-z\u0900-\u097F0-9]'), '').length < 10) {
@@ -584,7 +636,6 @@ class IdCardOcr {
     if (_looksLikePersonName(text) && !_looksLikeAddress(text)) {
       return null;
     }
-
     return text.toUpperCase();
   }
 

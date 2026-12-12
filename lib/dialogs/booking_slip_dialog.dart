@@ -1,3 +1,4 @@
+import 'dart:async';
 import '../widgets/custom_bottom_sheet.dart';
 import '../theme/custom_colors.dart';
 import '../widgets/custom_button.dart';
@@ -17,6 +18,8 @@ import '../services/hotel_photo_bytes.dart';
 import '../stores/customer_store.dart';
 import '../stores/hotel_settings_store.dart';
 import '../services/document_output.dart';
+import '../services/pdf_text.dart';
+import '../widgets/shimmer_box.dart';
 
 Future<void> showBookingSlipDialog(BuildContext context, Room room) {
   return showCustomBottomSheet<void>(
@@ -86,7 +89,12 @@ Uint8List? printableBookingPhoto(Uint8List? bytes) {
   if (bytes == null) return null;
   try {
     final image = img.decodeImage(bytes);
-    return image == null ? null : Uint8List.fromList(img.encodeJpg(image));
+    if (image == null) return null;
+    // Print size is a few cm; a smaller image keeps the PDF fast to send.
+    final resized = image.width > 1400
+        ? img.copyResize(image, width: 1400)
+        : image;
+    return Uint8List.fromList(img.encodeJpg(resized, quality: 85));
   } catch (_) {
     return null;
   }
@@ -113,16 +121,213 @@ Future<Uint8List> buildGuestPhotoPdf(String title, Uint8List bytes) async {
   return doc.save();
 }
 
+// Guest ID photos already loaded this session, keyed "mobile:front|back",
+// so reopening a booking or its slip shows them at once.
+final Map<String, Uint8List> _bookingPhotoCache = <String, Uint8List>{};
+// One in-flight fetch per guest number: front and back come from one call.
+final Map<String, Future<SavedGuestLookup>> _bookingPhotoLookups =
+    <String, Future<SavedGuestLookup>>{};
+
+String _photoKey(String mobile, bool front) =>
+    '${CustomerStore.normalizedMobile(mobile)}:${front ? 'front' : 'back'}';
+
+/// The photo bytes if they are already on this device, without waiting.
+Uint8List? cachedBookingPhoto(String raw, String mobile, bool front) {
+  final local = hotelPhotoBytes(raw);
+  if (local != null) return local;
+  final cached = _bookingPhotoCache[_photoKey(mobile, front)];
+  if (cached != null) return cached;
+  final guest = CustomerStore.findByMobile(mobile);
+  if (guest == null) return null;
+  return hotelPhotoBytes(
+    front ? guest.idFrontPhotoPath : guest.idBackPhotoPath,
+  );
+}
+
+/// A future booking is an enquiry: show ID photos only for a guest already
+/// saved with photos, so a new number never waits on a photo lookup.
+bool guestHasSavedPhotos(String mobile) {
+  final guest = CustomerStore.findByMobile(mobile);
+  return guest != null &&
+      (guest.idFrontPhotoPath.trim().isNotEmpty ||
+          guest.idBackPhotoPath.trim().isNotEmpty);
+}
+
+/// Start loading both ID photos of these guests now (e.g. when a booking
+/// opens), so they are ready by the time their boxes are drawn.
+void prefetchBookingPhotos(Iterable<String> mobiles) {
+  for (final mobile in mobiles) {
+    if (CustomerStore.normalizedMobile(mobile).length != 10) continue;
+    if (cachedBookingPhoto('', mobile, true) != null &&
+        cachedBookingPhoto('', mobile, false) != null) {
+      continue;
+    }
+    resolveBookingPhoto('', mobile, true).ignore();
+  }
+}
+
 Future<Uint8List?> resolveBookingPhoto(
   String raw,
   String mobile,
   bool front,
 ) async {
-  final local = hotelPhotoBytes(raw);
-  if (local != null) return local;
-  final guest = CustomerStore.findByMobile(mobile);
+  final ready = cachedBookingPhoto(raw, mobile, front);
+  if (ready != null) return ready;
+  final ten = CustomerStore.normalizedMobile(mobile);
+  if (ten.length != 10) return null;
+  final service = HotelPhotoStorageService.instance;
+
+  // Fast path: one server call returns both sides; shared by every box.
+  final lookup = _bookingPhotoLookups[ten] ??= service
+      .lookupSavedGuest(
+        ten,
+        localMatches: CustomerStore.customers
+            .where((c) => CustomerStore.normalizedMobile(c.mobile) == ten)
+            .toList(),
+      )
+      .timeout(const Duration(seconds: 40))
+      .whenComplete(() => _bookingPhotoLookups.remove(ten));
+  try {
+    final found = await lookup;
+    for (final side in [true, false]) {
+      final bytes = hotelPhotoBytes(side ? found.front : found.back);
+      if (bytes != null) _bookingPhotoCache[_photoKey(ten, side)] = bytes;
+    }
+    bookingPhotoTick.value++;
+  } catch (error) {
+    debugPrint('[PHOTO_LOAD] booking photo lookup failed: $error');
+  }
+  final fromLookup = _bookingPhotoCache[_photoKey(ten, front)];
+  if (fromLookup != null) return fromLookup;
+
+  // Fallback: the guest record's own stored photo.
+  final guest = CustomerStore.findByMobile(ten);
   if (guest == null) return null;
-  return HotelPhotoStorageService.instance.readGuestPhoto(guest, front: front);
+  final bytes = await service.readGuestPhoto(guest, front: front);
+  if (bytes != null) {
+    _bookingPhotoCache[_photoKey(ten, front)] = bytes;
+    bookingPhotoTick.value++;
+  }
+  return bytes;
+}
+
+/// Bumped whenever a guest ID photo lands in the cache, so every open photo
+/// box (view booking, slip) redraws with it at once.
+final ValueNotifier<int> bookingPhotoTick = ValueNotifier<int>(0);
+
+/// Photo box content: the image, a shimmer while loading, or a short note.
+Widget bookingPhotoView(
+  String raw,
+  String mobile,
+  bool front, {
+  double borderRadius = 8,
+}) => _BookingPhotoView(
+  key: ValueKey('$mobile:$front:${raw.hashCode}'),
+  raw: raw,
+  mobile: mobile,
+  front: front,
+  borderRadius: borderRadius,
+);
+
+class _BookingPhotoView extends StatefulWidget {
+  const _BookingPhotoView({
+    super.key,
+    required this.raw,
+    required this.mobile,
+    required this.front,
+    required this.borderRadius,
+  });
+  final String raw, mobile;
+  final bool front;
+  final double borderRadius;
+
+  @override
+  State<_BookingPhotoView> createState() => _BookingPhotoViewState();
+}
+
+class _BookingPhotoViewState extends State<_BookingPhotoView> {
+  Uint8List? _bytes;
+  bool _done = false;
+  bool _failed = false;
+  Timer? _poll;
+  int _pollTicks = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    bookingPhotoTick.addListener(_checkCache);
+    _bytes = cachedBookingPhoto(widget.raw, widget.mobile, widget.front);
+    if (_bytes != null) return;
+    _load();
+    // Bytes can also arrive from another path (cloud sync, another box):
+    // keep checking the cache while this box is still empty.
+    _poll = Timer.periodic(const Duration(milliseconds: 700), (_) {
+      if (++_pollTicks > 90) _poll?.cancel();
+      _checkCache();
+    });
+  }
+
+  Future<void> _load() async {
+    Uint8List? result;
+    var failed = false;
+    try {
+      result = await resolveBookingPhoto(
+        widget.raw,
+        widget.mobile,
+        widget.front,
+      );
+    } catch (error) {
+      failed = true;
+      debugPrint('[PHOTO_LOAD] booking photo box failed: $error');
+    }
+    if (!mounted) return;
+    setState(() {
+      _bytes ??= result;
+      _done = true;
+      _failed = failed && _bytes == null;
+    });
+    if (_bytes != null) _poll?.cancel();
+  }
+
+  void _checkCache() {
+    if (!mounted || _bytes != null) return;
+    final ready = cachedBookingPhoto(widget.raw, widget.mobile, widget.front);
+    if (ready == null) return;
+    _poll?.cancel();
+    setState(() {
+      _bytes = ready;
+      _done = true;
+    });
+  }
+
+  @override
+  void dispose() {
+    _poll?.cancel();
+    bookingPhotoTick.removeListener(_checkCache);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bytes = _bytes;
+    if (bytes != null) {
+      return Image.memory(
+        bytes,
+        fit: BoxFit.contain,
+        gaplessPlayback: true,
+        errorBuilder: (_, error, stack) =>
+            const Center(child: Text('Photo could not be read')),
+      );
+    }
+    if (!_done) return ShimmerBox(borderRadius: widget.borderRadius);
+    return Center(
+      child: Text(
+        _failed ? 'Could not load photo' : 'Photo not available',
+        textAlign: TextAlign.center,
+        style: const TextStyle(fontSize: 11, color: CustomColors.muted),
+      ),
+    );
+  }
 }
 
 class _SlipGuest {
@@ -132,11 +337,13 @@ class _SlipGuest {
     required this.idNumber,
     required this.frontPhoto,
     required this.backPhoto,
+    this.address = "",
   });
 
   final String name;
   final String mobile;
   final String idNumber;
+  final String address;
   final String frontPhoto;
   final String backPhoto;
 }
@@ -156,8 +363,11 @@ class _SlipBooking {
     required this.frontPhoto,
     required this.backPhoto,
     required this.guests,
+    this.withPhotos = true,
   });
 
+  /// False for a future booking whose guest has no saved ID photos.
+  final bool withPhotos;
   final String title;
   final String guestName;
   final String mobile;
@@ -216,6 +426,7 @@ _SlipGuest _guestFromMap(Map<String, dynamic> guest) {
     idNumber: guest["idNumber"]?.toString().trim().isNotEmpty == true
         ? guest["idNumber"].toString().trim()
         : "-",
+    address: guest["address"]?.toString().trim() ?? "",
     frontPhoto: _photo(
       guest["idFrontPhoto"]?.toString() ?? "",
       saved?.idFrontPhotoPath,
@@ -251,7 +462,10 @@ List<_SlipBooking> _slipBookings(Room room, {bool? showFutureBooking}) {
       ),
     );
   }
-  if (showFutureBooking != false &&
+  // A booked room's slip is the current stay only; the future booking's
+  // guest is printed only when that booking itself is asked for.
+  if ((showFutureBooking == true ||
+          (showFutureBooking == null && !hasCurrent)) &&
       room.futureBooking &&
       (room.futureGuestName.trim().isNotEmpty ||
           room.futureMobile.trim().isNotEmpty)) {
@@ -271,6 +485,7 @@ List<_SlipBooking> _slipBookings(Room room, {bool? showFutureBooking}) {
         frontPhoto: customer?.idFrontPhotoPath ?? "",
         backPhoto: customer?.idBackPhotoPath ?? "",
         guests: room.futureExtraGuests.map(_guestFromMap).toList(),
+        withPhotos: guestHasSavedPhotos(room.futureMobile),
       ),
     );
   }
@@ -289,6 +504,7 @@ List<_SlipBooking> _slipBookings(Room room, {bool? showFutureBooking}) {
       frontPhoto: bookings[i].frontPhoto,
       backPhoto: bookings[i].backPhoto,
       guests: bookings[i].guests,
+      withPhotos: bookings[i].withPhotos,
     );
   }
   return bookings;
@@ -298,19 +514,16 @@ Future<Uint8List> buildBookingSlipPdf(
   Room room, {
   bool? showFutureBooking,
 }) async {
-  // Bundle fonts so printing never depends on a font CDN or Helvetica glyphs.
-  final regular = pw.Font.ttf(
-    await rootBundle.load('assets/fonts/Poppins-Regular.ttf'),
-  );
-  final bold = pw.Font.ttf(
-    await rootBundle.load('assets/fonts/Poppins-Bold.ttf'),
-  );
+  // Bundled Poppins (has ₹ and Hindi letters); Hindi is shaped by PdfText.
   final document = pw.Document(
-    theme: pw.ThemeData.withFont(base: regular, bold: bold),
+    theme: await PdfText.theme(),
+    title: 'Booking Room ${room.roomNumber}',
   );
   final selected = _slipBookings(room, showFutureBooking: showFutureBooking);
   final photos = <String, Uint8List?>{};
+  final loads = <Future<void>>[];
   for (final booking in selected) {
+    if (!booking.withPhotos) continue;
     for (final guest in [
       _SlipGuest(
         name: booking.guestName,
@@ -323,168 +536,241 @@ Future<Uint8List> buildBookingSlipPdf(
     ]) {
       for (final front in [true, false]) {
         final raw = front ? guest.frontPhoto : guest.backPhoto;
-        Uint8List? bytes;
-        try {
-          bytes = await resolveBookingPhoto(raw, guest.mobile, front);
-        } catch (_) {
-          // A missing upload should never block the rest of the slip.
-          bytes = null;
-        }
-        photos['${guest.mobile}:$front:${raw.hashCode}'] = bytes;
+        final key = '${guest.mobile}:$front:${raw.hashCode}';
+        loads.add(() async {
+          try {
+            photos[key] = printableBookingPhoto(
+              await resolveBookingPhoto(raw, guest.mobile, front),
+            );
+          } catch (_) {
+            // A missing upload should never block the rest of the slip.
+            photos[key] = null;
+          }
+        }());
       }
     }
   }
-  final bookings = selected;
+  await Future.wait(loads);
 
-  pw.Widget line(String title, String value) {
-    return pw.Padding(
-      padding: const pw.EdgeInsets.symmetric(vertical: 3),
-      child: pw.Row(
-        crossAxisAlignment: pw.CrossAxisAlignment.start,
-        children: [
-          pw.SizedBox(
-            width: 140,
-            child: pw.Text(
-              title,
-              style: pw.TextStyle(fontWeight: pw.FontWeight.bold),
-            ),
-          ),
-          pw.Expanded(child: pw.Text(value)),
-        ],
-      ),
-    );
-  }
+  const double margin = 24;
+  const double contentWidth = 595.28 - 2 * margin;
+  // Two guests with both ID photos fit on one A4 page with the header.
+  const double photoHeight = 150;
+  const PdfColor rule = PdfColors.grey400;
 
-  pw.Widget pdfPhoto(String title, String data, String mobile, bool front) {
-    final bytes = photos['$mobile:$front:${data.hashCode}'];
-    final decoded = printableBookingPhoto(bytes);
-    final pw.MemoryImage? image = decoded == null
-        ? null
-        : pw.MemoryImage(decoded);
-    return pw.Expanded(
-      child: pw.Container(
-        padding: const pw.EdgeInsets.all(6),
-        decoration: pw.BoxDecoration(
-          border: pw.Border.all(color: PdfColors.grey),
-        ),
+  Future<pw.Widget> field(String title, String value, double width) async {
+    return pw.SizedBox(
+      width: width,
+      child: pw.Padding(
+        padding: const pw.EdgeInsets.only(bottom: 3),
         child: pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
           children: [
             pw.Text(
-              title,
-              style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold),
+              title.toUpperCase(),
+              style: const pw.TextStyle(fontSize: 7, color: PdfColors.grey700),
             ),
-            pw.SizedBox(height: 6),
-            if (image == null)
-              pw.Text("No photo")
-            else
-              pw.Expanded(child: pw.Image(image, fit: pw.BoxFit.contain)),
+            await PdfText.text(
+              value.trim().isEmpty ? "-" : value.trim(),
+              fontSize: 9.5,
+              bold: true,
+              maxWidth: width - 6,
+            ),
           ],
         ),
       ),
     );
   }
 
-  pw.Widget photoRow(String front, String back, String mobile) {
-    return pw.SizedBox(
-      height: 210,
-      child: pw.Row(
+  pw.Widget pdfPhoto(String title, String data, String mobile, bool front) {
+    final decoded = photos['$mobile:$front:${data.hashCode}'];
+    return pw.Expanded(
+      child: pw.Container(
+        height: photoHeight,
+        padding: const pw.EdgeInsets.all(3),
+        decoration: pw.BoxDecoration(
+          border: pw.Border.all(color: rule, width: 0.6),
+        ),
+        child: pw.Column(
+          children: [
+            pw.Text(
+              title,
+              style: pw.TextStyle(fontSize: 7, fontWeight: pw.FontWeight.bold),
+            ),
+            pw.SizedBox(height: 2),
+            pw.Expanded(
+              child: decoded == null
+                  ? pw.Center(
+                      child: pw.Text(
+                        "No photo",
+                        style: const pw.TextStyle(
+                          fontSize: 8,
+                          color: PdfColors.grey600,
+                        ),
+                      ),
+                    )
+                  : pw.Image(pw.MemoryImage(decoded), fit: pw.BoxFit.contain),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  pw.Widget photoRow(String front, String back, String mobile) => pw.Row(
+    children: [
+      pdfPhoto("ID FRONT", front, mobile, true),
+      pw.SizedBox(width: 6),
+      pdfPhoto("ID BACK", back, mobile, false),
+    ],
+  );
+
+  /// One guest: a details line and both ID photos. Kept whole on a page.
+  Future<pw.Widget> guestBlock(
+    String heading,
+    _SlipGuest guest, {
+    List<pw.Widget> extra = const [],
+    bool showPhotos = true,
+  }) async {
+    const double third = contentWidth / 3;
+    return pw.Container(
+      margin: const pw.EdgeInsets.only(top: 6),
+      padding: const pw.EdgeInsets.all(6),
+      decoration: pw.BoxDecoration(
+        border: pw.Border.all(color: rule, width: 0.6),
+        borderRadius: const pw.BorderRadius.all(pw.Radius.circular(3)),
+      ),
+      child: pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
         children: [
-          pdfPhoto("AADHAAR FRONT", front, mobile, true),
-          pw.SizedBox(width: 12),
-          pdfPhoto("AADHAAR BACK", back, mobile, false),
+          pw.Text(
+            heading,
+            style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold),
+          ),
+          pw.SizedBox(height: 3),
+          pw.Wrap(
+            children: [
+              await field("Name", guest.name, third),
+              await field("Mobile", guest.mobile, third - 12),
+              await field("ID Number", guest.idNumber, third - 12),
+              if (guest.address.isNotEmpty)
+                await field("Address", guest.address, contentWidth - 12),
+              ...extra,
+            ],
+          ),
+          if (showPhotos) ...[
+            pw.SizedBox(height: 3),
+            photoRow(guest.frontPhoto, guest.backPhoto, guest.mobile),
+          ],
         ],
       ),
     );
   }
 
+  final String hotelAddress = HotelSettingsStore.hotelAddress.trim();
+  final String hotelMobile = HotelSettingsStore.hotelMobile.trim();
   final List<pw.Widget> body = [
     pw.Center(
-      child: pw.Text(
+      child: await PdfText.text(
         HotelSettingsStore.hotelName.toUpperCase(),
-        style: pw.TextStyle(fontSize: 22, fontWeight: pw.FontWeight.bold),
+        fontSize: 16,
+        bold: true,
+        maxWidth: contentWidth,
+        align: pw.TextAlign.center,
       ),
     ),
-    if (HotelSettingsStore.hotelAddress.trim().isNotEmpty) ...[
-      pw.SizedBox(height: 4),
-      pw.Center(child: pw.Text(HotelSettingsStore.hotelAddress)),
-    ],
-    if (HotelSettingsStore.hotelMobile.trim().isNotEmpty) ...[
-      pw.SizedBox(height: 2),
-      pw.Center(child: pw.Text(HotelSettingsStore.hotelMobile)),
-    ],
-    pw.SizedBox(height: 14),
-    pw.Center(
-      child: pw.Text(
-        "BOOKING SLIP",
-        style: pw.TextStyle(fontSize: 18, fontWeight: pw.FontWeight.bold),
+    if (hotelAddress.isNotEmpty || hotelMobile.isNotEmpty)
+      pw.Center(
+        child: await PdfText.text(
+          [
+            if (hotelAddress.isNotEmpty) hotelAddress,
+            if (hotelMobile.isNotEmpty) "Mobile: $hotelMobile",
+          ].join("   |   "),
+          fontSize: 8.5,
+          maxWidth: contentWidth,
+          align: pw.TextAlign.center,
+        ),
       ),
-    ),
     pw.SizedBox(height: 4),
-    pw.Center(child: pw.Text("ID and booking details. No amount.")),
-    pw.SizedBox(height: 8),
+    pw.Container(
+      width: double.infinity,
+      padding: const pw.EdgeInsets.symmetric(vertical: 3),
+      color: PdfColors.grey200,
+      child: pw.Center(
+        child: pw.Text(
+          "BOOKING SLIP",
+          style: pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold),
+        ),
+      ),
+    ),
   ];
 
-  if (bookings.isEmpty) {
+  if (selected.isEmpty) {
     body.add(pw.Text("No booking"));
   }
 
-  for (final _SlipBooking booking in bookings) {
+  for (final _SlipBooking booking in selected) {
+    const double quarter = contentWidth / 4;
+    final int people = 1 + booking.guests.length;
     body.addAll([
-      pw.Divider(),
-      pw.Text(
-        booking.title,
-        style: pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold),
-      ),
-      pw.SizedBox(height: 6),
-      line("ID / Guest", booking.guestName),
-      line("Mobile", booking.mobile),
-      line("ID Number", booking.idNumber),
-      if (booking.address.isNotEmpty) line("Address", booking.address),
-      line("Room", booking.roomLabel),
-      line("Booking Date", booking.bookingDate),
-      line("Booking Day", booking.bookingDay),
-      line("Booking Time", booking.bookingTime),
-      line("Stay", booking.stay),
-      pw.SizedBox(height: 8),
-      pw.Text(
-        "AADHAAR PHOTOS",
-        style: pw.TextStyle(fontWeight: pw.FontWeight.bold),
-      ),
-      pw.SizedBox(height: 6),
-      photoRow(booking.frontPhoto, booking.backPhoto, booking.mobile),
-    ]);
-    for (var i = 0; i < booking.guests.length; i++) {
-      final _SlipGuest guest = booking.guests[i];
-      body.addAll([
-        pw.SizedBox(height: 10),
-        pw.Text(
-          "GUEST ${i + 2}",
-          style: pw.TextStyle(fontWeight: pw.FontWeight.bold),
+      if (selected.length > 1)
+        pw.Padding(
+          padding: const pw.EdgeInsets.only(top: 6),
+          child: pw.Text(
+            booking.title,
+            style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold),
+          ),
         ),
-        line("Name", guest.name),
-        line("Mobile", guest.mobile),
-        line("ID Number", guest.idNumber),
-        pw.SizedBox(height: 6),
-        photoRow(guest.frontPhoto, guest.backPhoto, guest.mobile),
-      ]);
-    }
-  }
-
-  body.addAll([
-    pw.SizedBox(height: 16),
-    pw.Divider(),
-    pw.Center(
-      child: pw.Text(
-        HotelSettingsStore.hotelName.toUpperCase(),
-        style: pw.TextStyle(fontWeight: pw.FontWeight.bold),
+      pw.SizedBox(height: 4),
+      pw.Wrap(
+        children: [
+          await field("Room", booking.roomLabel, quarter),
+          await field("Booking Date", booking.bookingDate, quarter),
+          await field("Time", booking.bookingTime, quarter),
+          await field(
+            "Days / Guests",
+            "${booking.bookingDay} day${booking.bookingDay == "1" ? "" : "s"}"
+                "  •  $people guest${people == 1 ? "" : "s"}",
+            quarter,
+          ),
+          if (booking.stay.trim().isNotEmpty && booking.stay != "-")
+            await field("Stay", booking.stay, quarter),
+        ],
       ),
-    ),
-  ]);
+      await guestBlock(
+        "GUEST 1 (PRIMARY)",
+        _SlipGuest(
+          name: booking.guestName,
+          mobile: booking.mobile,
+          idNumber: booking.idNumber,
+          address: booking.address,
+          frontPhoto: booking.frontPhoto,
+          backPhoto: booking.backPhoto,
+        ),
+        showPhotos: booking.withPhotos,
+      ),
+      for (var i = 0; i < booking.guests.length; i++)
+        await guestBlock(
+          "GUEST ${i + 2}",
+          booking.guests[i],
+          showPhotos: booking.withPhotos,
+        ),
+    ]);
+  }
 
   document.addPage(
     pw.MultiPage(
       pageFormat: PdfPageFormat.a4,
-      margin: const pw.EdgeInsets.all(35),
+      margin: const pw.EdgeInsets.all(margin),
+      footer: (pw.Context context) => context.pagesCount < 2
+          ? pw.SizedBox()
+          : pw.Align(
+              alignment: pw.Alignment.centerRight,
+              child: pw.Text(
+                "Page ${context.pageNumber} of ${context.pagesCount}",
+                style: const pw.TextStyle(fontSize: 7, color: PdfColors.grey),
+              ),
+            ),
       build: (pw.Context context) => body,
     ),
   );
@@ -503,48 +789,26 @@ class BookingSlipDialog extends StatelessWidget {
 
   Widget screenPhoto(String title, String data, String mobile, bool front) {
     return Expanded(
-      child: FutureBuilder<Uint8List?>(
-        future: resolveBookingPhoto(data, mobile, front),
-        builder: (context, snapshot) {
-          final bytes = snapshot.data;
-          return Column(
-            children: [
-              Text(
-                title,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Container(
-                height: 140,
-                width: double.infinity,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  border: Border.all(color: CustomColors.border),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: snapshot.connectionState != ConnectionState.done
-                    ? const Center(child: CircularProgressIndicator())
-                    : bytes == null
-                    ? Text(
-                        snapshot.hasError ? 'Could not load photo' : 'No photo',
-                      )
-                    : ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: Image.memory(
-                          bytes,
-                          fit: BoxFit.contain,
-                          errorBuilder: (_, error, stack) =>
-                              const Text('Photo could not be read'),
-                        ),
-                      ),
-              ),
-            ],
-          );
-        },
+      child: Column(
+        children: [
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 6),
+          Container(
+            height: 140,
+            width: double.infinity,
+            alignment: Alignment.center,
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(
+              border: Border.all(color: CustomColors.border),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: bookingPhotoView(data, mobile, front),
+          ),
+        ],
       ),
     );
   }
@@ -587,29 +851,31 @@ class BookingSlipDialog extends StatelessWidget {
         detail("Booking Day", booking.bookingDay),
         detail("Booking Time", booking.bookingTime),
         detail("Stay", booking.stay),
-        const SizedBox(height: 8),
-        const Text(
-          "Aadhaar photos",
-          style: TextStyle(fontWeight: FontWeight.w800),
-        ),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            screenPhoto(
-              "AADHAAR FRONT",
-              booking.frontPhoto,
-              booking.mobile,
-              true,
-            ),
-            const SizedBox(width: 10),
-            screenPhoto(
-              "AADHAAR BACK",
-              booking.backPhoto,
-              booking.mobile,
-              false,
-            ),
-          ],
-        ),
+        if (booking.withPhotos) ...[
+          const SizedBox(height: 8),
+          const Text(
+            "Aadhaar photos",
+            style: TextStyle(fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              screenPhoto(
+                "AADHAAR FRONT",
+                booking.frontPhoto,
+                booking.mobile,
+                true,
+              ),
+              const SizedBox(width: 10),
+              screenPhoto(
+                "AADHAAR BACK",
+                booking.backPhoto,
+                booking.mobile,
+                false,
+              ),
+            ],
+          ),
+        ],
         for (var i = 0; i < booking.guests.length; i++) ...[
           const SizedBox(height: 12),
           Text(
@@ -619,24 +885,26 @@ class BookingSlipDialog extends StatelessWidget {
           detail("Name", booking.guests[i].name),
           detail("Mobile", booking.guests[i].mobile),
           detail("ID Number", booking.guests[i].idNumber),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              screenPhoto(
-                "FRONT",
-                booking.guests[i].frontPhoto,
-                booking.guests[i].mobile,
-                true,
-              ),
-              const SizedBox(width: 10),
-              screenPhoto(
-                "BACK",
-                booking.guests[i].backPhoto,
-                booking.guests[i].mobile,
-                false,
-              ),
-            ],
-          ),
+          if (booking.withPhotos) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                screenPhoto(
+                  "FRONT",
+                  booking.guests[i].frontPhoto,
+                  booking.guests[i].mobile,
+                  true,
+                ),
+                const SizedBox(width: 10),
+                screenPhoto(
+                  "BACK",
+                  booking.guests[i].backPhoto,
+                  booking.guests[i].mobile,
+                  false,
+                ),
+              ],
+            ),
+          ],
         ],
       ],
     );

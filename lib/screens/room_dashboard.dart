@@ -20,6 +20,8 @@ import '../services/hotel_sync_plan.dart';
 import '../dialogs/booking_view_dialog.dart';
 import '../dialogs/cancel_future_booking_sheet.dart';
 import '../dialogs/contact_us_dialog.dart';
+import '../widgets/membership_plans_list.dart';
+import '../widgets/tutorials_list.dart';
 import '../dialogs/bill_preview_dialog.dart';
 import '../dialogs/booking_dialog.dart';
 import '../models/room.dart';
@@ -32,6 +34,7 @@ import '../stores/expense_store.dart';
 import '../stores/hotel_settings_store.dart';
 import '../dialogs/room_control_dialog.dart';
 import '../dialogs/customer_list_dialog.dart';
+import '../dialogs/stay_history_dialog.dart';
 import '../dialogs/reports_dialog.dart';
 import '../dialogs/expenses_dialog.dart';
 import '../dialogs/backup_restore_dialog.dart';
@@ -546,7 +549,10 @@ class _RoomDashboardState extends State<RoomDashboard>
     CloudSyncService.autoSyncPaused = true;
     _roomActionDepth++;
     try {
-      final int roomBill = room.bookingRate * room.days;
+      // Bill the actual stay: one day per check-out time the guest stayed
+      // past (Settings), not the days entered at booking.
+      final int billDays = HotelSettingsStore.billableDays(room.bookingTime);
+      final int roomBill = room.bookingRate * billDays;
 
       int extraCharges = 0;
 
@@ -621,7 +627,15 @@ class _RoomDashboardState extends State<RoomDashboard>
                         Text(
                           "Room Rent : "
                           "₹${room.bookingRate} × "
-                          "${room.days} Days",
+                          "$billDays Days",
+                        ),
+                        Text(
+                          "Stayed ${room.stayDurationLabel()} · "
+                          "booked ${room.days} days",
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: CustomColors.muted,
+                          ),
                         ),
 
                         Text("Room Bill : ₹$roomBill"),
@@ -744,6 +758,10 @@ class _RoomDashboardState extends State<RoomDashboard>
                               value: "Bank Transfer",
                               child: Text("Bank Transfer"),
                             ),
+                            DropdownMenuItem(
+                              value: "OYO / Online",
+                              child: Text("OYO / Online booking"),
+                            ),
                           ],
                           onChanged: (String? value) {
                             if (value != null) {
@@ -818,7 +836,7 @@ class _RoomDashboardState extends State<RoomDashboard>
         bookingTime: live.bookingTime,
         checkoutTime: live.checkoutTime!,
         roomRate: live.bookingRate,
-        bookedDays: live.days,
+        bookedDays: billDays,
         roomBill: roomBill,
         charges: List<Map<String, dynamic>>.from(live.charges),
         partPayments: List<Map<String, dynamic>>.from(live.partPayments),
@@ -830,6 +848,7 @@ class _RoomDashboardState extends State<RoomDashboard>
         balance: balance,
         paymentMode: paymentMode,
         applyGst: live.applyGst,
+        customerGstNumber: live.applyGst ? live.guestGstNumber : "",
       );
 
       await BillStore.saveBill(finalBill);
@@ -842,7 +861,7 @@ class _RoomDashboardState extends State<RoomDashboard>
         "checkoutTime": live.checkoutTime?.toIso8601String(),
         "stayDurationMinutes": finalBill.finalStayMinutes,
         "roomRate": live.bookingRate,
-        "days": live.days,
+        "days": billDays,
         "roomBill": roomBill,
         "extraCharges": extraCharges,
         "charges": List<Map<String, dynamic>>.from(live.charges),
@@ -867,7 +886,7 @@ class _RoomDashboardState extends State<RoomDashboard>
           "checkoutTime": live.checkoutTime?.toIso8601String(),
           "stayDurationMinutes": finalBill.finalStayMinutes,
           "roomRate": live.bookingRate,
-          "days": live.days,
+          "days": billDays,
           "roomBill": roomBill,
           "extraCharges": extraCharges,
           "charges": List<Map<String, dynamic>>.from(live.charges),
@@ -1138,12 +1157,16 @@ class _RoomDashboardState extends State<RoomDashboard>
     );
   }
 
-  Future<void> _cancelFutureBooking(Room room) async {
+  Future<void> _cancelFutureBooking(Room room, [int index = 0]) async {
     if (!room.futureBooking) return;
-    final confirmed = await showCancelFutureBookingSheet(context, room);
+    final confirmed = await showCancelFutureBookingSheet(
+      context,
+      room,
+      index: index,
+    );
     if (confirmed != true || !mounted) return;
     room = liveRoom(room);
-    room.clearFutureBooking();
+    room.removeFutureBookingAt(index);
     await saveRooms();
     await HotelCloudSyncService.instance.commitActionCheckpoint();
     if (!mounted) return;
@@ -1162,72 +1185,6 @@ class _RoomDashboardState extends State<RoomDashboard>
     }
     if (room.status == "CLOSED") {
       await manageClosedRoom(room);
-      return;
-    }
-    if (room.futureBooking && room.status != "BOOKED") {
-      String? futureAction = await showCustomBottomSheet<String>(
-        context: context,
-        builder: (BuildContext futureContext) {
-          return CustomDialog(
-            title: Text("ROOM ${room.roomNumber}"),
-            content: FutureBookingBadge(room),
-            actions: [
-              CustomButton.text(
-                onPressed: () {
-                  Navigator.pop(futureContext, "CLOSE");
-                },
-                child: const Text("Close"),
-              ),
-              CustomButton.outlineIcon(
-                onPressed: () {
-                  Navigator.pop(futureContext, "VIEW");
-                },
-                icon: const Icon(Icons.visibility_rounded),
-                label: const Text("View future booking"),
-              ),
-              CustomButton.outlineIcon(
-                onPressed: () => Navigator.pop(futureContext, 'CANCEL_FUTURE'),
-                icon: const Icon(Icons.event_busy_rounded),
-                label: const Text('Cancel future booking'),
-              ),
-              CustomButton.icon(
-                onPressed: () {
-                  Navigator.pop(futureContext, "NEW_BOOKING");
-                },
-                icon: const Icon(Icons.add_rounded),
-                label: const Text("New booking"),
-              ),
-            ],
-          );
-        },
-      );
-
-      if (!mounted) {
-        return;
-      }
-
-      if (futureAction == 'CANCEL_FUTURE') {
-        await _cancelFutureBooking(room);
-        return;
-      }
-
-      if (futureAction == "VIEW") {
-        await showBookingViewDialog(context, room, showFutureBooking: true);
-
-        return;
-      }
-
-      if (futureAction == "NEW_BOOKING") {
-        bool? booked = await _bookRoomAndConfirm(room);
-
-        if (booked == true && mounted) {
-          setState(() {});
-          await saveRooms();
-        }
-
-        return;
-      }
-
       return;
     }
     if (room.status == "BOOKED") {
@@ -1258,6 +1215,9 @@ class _RoomDashboardState extends State<RoomDashboard>
       return;
     }
 
+    // A future booking only reserves the room for that date: the sheet shows
+    // a closable notice on top and the room can still be booked for today.
+    int? cancelFutureIndex;
     bool? openBooking = await showCustomBottomSheet<bool>(
       context: context,
       builder: (BuildContext dialogContext) {
@@ -1269,6 +1229,19 @@ class _RoomDashboardState extends State<RoomDashboard>
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (room.futureBooking && room.futureBookingDate != null)
+                  FutureBookingNotice(
+                    room,
+                    onView: (index) => showBookingViewDialog(
+                      dialogContext,
+                      room.futureBookingView(index),
+                      showFutureBooking: true,
+                    ),
+                    onCancel: (index) {
+                      cancelFutureIndex = index;
+                      Navigator.pop(dialogContext, false);
+                    },
+                  ),
                 Text(
                   "Status : ${room.status}",
                   style: TextStyle(
@@ -1280,16 +1253,6 @@ class _RoomDashboardState extends State<RoomDashboard>
                 const Divider(),
                 Text("Room Type : ${room.roomType}"),
                 Text("Normal Rent : ₹${room.normalRent} / Day"),
-                if (room.futureBooking && room.futureBookingDate != null) ...[
-                  const SizedBox(height: 15),
-                  FutureBookingBadge(room),
-                  const SizedBox(height: 6),
-                  Text(
-                    "Booking Time : "
-                    "${formatTimeRange(room.futureBookingDate!, room.futureBookingEnd)}",
-                  ),
-                  Text("Guest : ${room.futureGuestName}"),
-                ],
                 const SizedBox(height: 20),
                 if (room.status == 'EMPTY')
                   AvailableRoomActions(
@@ -1319,6 +1282,11 @@ class _RoomDashboardState extends State<RoomDashboard>
         );
       },
     );
+
+    if (cancelFutureIndex != null && mounted) {
+      await _cancelFutureBooking(room, cancelFutureIndex!);
+      return;
+    }
 
     if (openBooking == true && mounted) {
       bool? bookingSaved = await _bookRoomAndConfirm(room);
@@ -1888,6 +1856,7 @@ class _RoomDashboardState extends State<RoomDashboard>
         room.partPayments = [];
         room.extraGuests = [];
         room.futureExtraGuests = [];
+        room.futureQueue = [];
       }
     });
 
@@ -2014,11 +1983,14 @@ class _RoomDashboardState extends State<RoomDashboard>
         'logout',
         'reports',
         'customers',
+        'history',
         'expenses',
         'settings',
         'backup',
         'fresh',
         'contact',
+        'plans',
+        'tutorials',
       }.contains(action)) {
         await _handleMenuAction(action);
       } else {
@@ -2109,6 +2081,10 @@ class _RoomDashboardState extends State<RoomDashboard>
       case "customers":
         await showCustomerListDialog(context);
         break;
+      case "history":
+        await showStayHistoryDialog(context);
+        setState(() {});
+        break;
       case "reports":
         await showReportsDialog(context);
         break;
@@ -2129,6 +2105,10 @@ class _RoomDashboardState extends State<RoomDashboard>
         break;
       case "contact":
         await showContactUsDialog(context);
+      case "plans":
+        await showMembershipPlansSheet(context);
+      case "tutorials":
+        await showTutorialsSheet(context);
         break;
     }
   }

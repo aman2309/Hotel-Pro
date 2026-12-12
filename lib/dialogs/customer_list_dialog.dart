@@ -408,9 +408,9 @@ Future<bool?> showEditCustomerDialog(
             }
             return imagePicker.pickImage(
               source: source,
-              imageQuality: 92,
-              maxWidth: 2200,
-              maxHeight: 2200,
+              imageQuality: 80,
+              maxWidth: 1600,
+              maxHeight: 1600,
             );
           }
 

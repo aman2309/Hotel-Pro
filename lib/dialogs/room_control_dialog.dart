@@ -7,6 +7,7 @@ import '../widgets/custom_button.dart';
 import '../widgets/custom_dialog.dart';
 import '../widgets/custom_text_field.dart';
 import '../services/hotel_record_ids.dart';
+import '../services/hotel_photo_bytes.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -21,8 +22,17 @@ import 'booking_slip_dialog.dart';
 import 'booking_view_dialog.dart';
 
 Future<String?> showRoomControlDialog(BuildContext context, Room room) {
+  // Warm up guest ID photos so View booking / Booking slip show them at once.
+  prefetchBookingPhotos([
+    room.mobile,
+    for (final guest in room.extraGuests) '${guest['mobile'] ?? ''}',
+  ]);
+  // Days billed so far, counted by the hotel's check-out time.
+  int billDays() =>
+      HotelSettingsStore.billableDays(room.bookingTime, end: room.checkoutTime);
+
   int roomBill() {
-    return room.bookingRate * room.days;
+    return room.bookingRate * billDays();
   }
 
   int extraCharges() {
@@ -104,17 +114,21 @@ Future<String?> showRoomControlDialog(BuildContext context, Room room) {
             }
           }
 
+          // Set the booked stay length: more days, or fewer when the guest
+          // leaves early. The bill itself follows the actual stay time.
           Future<void> addDays() async {
-            final daysController = TextEditingController();
+            final daysController = TextEditingController(
+              text: room.days.toString(),
+            );
 
-            final bool? daysAdded = await showCustomBottomSheet<bool>(
+            final bool? daysChanged = await showCustomBottomSheet<bool>(
               context: dialogContext,
               builder: (BuildContext daysContext) {
                 void saveDays() {
-                  final int additionalDays =
+                  final int newDays =
                       int.tryParse(daysController.text.trim()) ?? 0;
 
-                  if (additionalDays <= 0) {
+                  if (newDays <= 0) {
                     ScaffoldMessenger.of(daysContext).showSnackBar(
                       const SnackBar(
                         content: Text("Enter valid number of days"),
@@ -123,29 +137,37 @@ Future<String?> showRoomControlDialog(BuildContext context, Room room) {
                     return;
                   }
 
-                  room.days += additionalDays;
+                  room.days = newDays;
+                  final DateTime? start = room.bookingTime;
+                  final DateTime? end = room.bookingEndTime;
+                  if (start != null) {
+                    room.bookingEndTime = DateTime(
+                      start.year,
+                      start.month,
+                      start.day + newDays,
+                      end?.hour ?? HotelSettingsStore.checkOutMinutes ~/ 60,
+                      end?.minute ?? HotelSettingsStore.checkOutMinutes % 60,
+                    );
+                  }
 
                   Navigator.pop(daysContext, true);
                 }
 
                 return CustomDialog(
-                  title: const Text("Add days"),
+                  title: const Text("Change stay days"),
                   content: SizedBox(
                     width: 400,
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          "CURRENT STAY : ${room.days} DAYS",
+                          "Booked : ${room.days} days · "
+                          "billed so far : ${billDays()} days",
                           style: const TextStyle(
-                            fontSize: 18,
+                            fontSize: 16,
                             fontWeight: FontWeight.bold,
                           ),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          "CURRENT BILL : ₹${totalBill()}",
-                          style: const TextStyle(fontSize: 16),
                         ),
                         const SizedBox(height: 15),
                         CustomTextField(
@@ -154,13 +176,21 @@ Future<String?> showRoomControlDialog(BuildContext context, Room room) {
                           keyboardType: TextInputType.number,
                           textInputAction: TextInputAction.done,
                           decoration: const InputDecoration(
-                            labelText: "Additional Days",
-                            prefixIcon: Icon(Icons.add_rounded),
+                            labelText: "Total stay days",
+                            prefixIcon: Icon(Icons.nights_stay_rounded),
                             border: OutlineInputBorder(),
                           ),
                           onSubmitted: (value) {
                             saveDays();
                           },
+                        ),
+                        const Text(
+                          "Increase to extend, or lower it if the guest is "
+                          "leaving early. The bill counts the actual stay.",
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: CustomColors.muted,
+                          ),
                         ),
                       ],
                     ),
@@ -174,17 +204,154 @@ Future<String?> showRoomControlDialog(BuildContext context, Room room) {
                     ),
                     CustomButton.icon(
                       onPressed: saveDays,
-                      icon: const Icon(Icons.add_circle_rounded),
-                      label: const Text("Add days"),
+                      icon: const Icon(Icons.check_rounded),
+                      label: const Text("Save days"),
                     ),
                   ],
                 );
               },
             );
 
-            if (daysAdded == true) {
+            if (daysChanged == true) {
               updateDialog(() {});
             }
+          }
+
+          // Correct the guest's name, mobile, ID number or address on a
+          // booked room.
+          Future<void> editGuest() async {
+            final mobileController = TextEditingController(text: room.mobile);
+            final nameController = TextEditingController(text: room.guestName);
+            final idController = TextEditingController(text: room.idNumber);
+            final addressController = TextEditingController(
+              text: room.guestAddress,
+            );
+            String? error;
+            final bool? saved = await showCustomBottomSheet<bool>(
+              context: dialogContext,
+              builder: (BuildContext editContext) => StatefulBuilder(
+                builder: (context, setSheet) {
+                  Future<void> save() async {
+                    final String mobile = mobileController.text.trim();
+                    final String name = nameController.text.trim();
+                    if (CustomerStore.normalizedMobile(mobile).length != 10) {
+                      setSheet(
+                        () => error = 'Enter a valid 10-digit mobile number.',
+                      );
+                      return;
+                    }
+                    if (name.isEmpty) {
+                      setSheet(() => error = 'Enter the guest name.');
+                      return;
+                    }
+                    final String oldMobile = room.mobile;
+                    final Customer? oldGuest = CustomerStore.findByMobile(
+                      oldMobile,
+                    );
+                    final bool sameNumber =
+                        CustomerStore.normalizedMobile(mobile) ==
+                        CustomerStore.normalizedMobile(oldMobile);
+                    String photo(String? raw) =>
+                        !sameNumber && hotelPhotoBytes(raw ?? '') != null
+                        ? raw!
+                        : '';
+                    room.mobile = mobile;
+                    room.guestName = name;
+                    room.idNumber = idController.text.trim();
+                    room.guestAddress = addressController.text.trim();
+                    try {
+                      await CustomerStore.saveCustomer(
+                        Customer(
+                          mobile: mobile,
+                          guestName: name,
+                          address: room.guestAddress,
+                          idType: oldGuest?.idType ?? "Aadhaar / Other ID",
+                          idNumber: room.idNumber,
+                          idFrontPhotoPath: photo(oldGuest?.idFrontPhotoPath),
+                          idBackPhotoPath: photo(oldGuest?.idBackPhotoPath),
+                        ),
+                      );
+                    } catch (e) {
+                      debugPrint('[ROOM] guest record update failed: $e');
+                    }
+                    if (editContext.mounted) Navigator.pop(editContext, true);
+                  }
+
+                  Widget field(
+                    TextEditingController controller,
+                    String label,
+                    IconData icon, {
+                    TextInputType? keyboard,
+                    int lines = 1,
+                  }) => CustomTextField(
+                    controller: controller,
+                    keyboardType: keyboard,
+                    maxLines: lines,
+                    decoration: InputDecoration(
+                      labelText: label,
+                      prefixIcon: Icon(icon),
+                    ),
+                  );
+
+                  return CustomDialog(
+                    title: const Text("Edit guest details"),
+                    notice: error == null
+                        ? null
+                        : Text(
+                            error!,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              color: CustomColors.error,
+                            ),
+                          ),
+                    content: SizedBox(
+                      width: 420,
+                      child: SingleChildScrollView(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            field(
+                              mobileController,
+                              "Mobile Number *",
+                              Icons.phone_rounded,
+                              keyboard: TextInputType.phone,
+                            ),
+                            field(
+                              nameController,
+                              "Guest Name *",
+                              Icons.person_rounded,
+                            ),
+                            field(
+                              idController,
+                              "Aadhaar / Other ID Number",
+                              Icons.badge_rounded,
+                            ),
+                            field(
+                              addressController,
+                              "Address",
+                              Icons.home_outlined,
+                              lines: 3,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    actions: [
+                      CustomButton.text(
+                        onPressed: () => Navigator.pop(editContext, false),
+                        child: const Text("Cancel"),
+                      ),
+                      CustomButton.icon(
+                        onPressed: save,
+                        icon: const Icon(Icons.check_rounded),
+                        label: const Text("Save"),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            );
+            if (saved == true) updateDialog(() {});
           }
 
           Future<void> addPartPayment() async {
@@ -282,6 +449,10 @@ Future<String?> showRoomControlDialog(BuildContext context, Room room) {
                                       value: "Bank Transfer",
                                       child: Text("Bank Transfer"),
                                     ),
+                                    DropdownMenuItem(
+                                      value: "OYO / Online",
+                                      child: Text("OYO / Online booking"),
+                                    ),
                                   ],
                                   onChanged: (String? value) {
                                     if (value != null) {
@@ -340,7 +511,7 @@ Future<String?> showRoomControlDialog(BuildContext context, Room room) {
               bookingTime: room.bookingTime,
               checkoutTime: null,
               roomRate: room.bookingRate,
-              bookedDays: room.days,
+              bookedDays: billDays(),
               roomBill: roomBill(),
               charges: List<Map<String, dynamic>>.from(room.charges),
               partPayments: List<Map<String, dynamic>>.from(room.partPayments),
@@ -352,6 +523,7 @@ Future<String?> showRoomControlDialog(BuildContext context, Room room) {
               balance: balance(),
               paymentMode: room.paymentMode,
               applyGst: room.applyGst,
+              customerGstNumber: room.applyGst ? room.guestGstNumber : "",
             );
           }
 
@@ -363,9 +535,140 @@ Future<String?> showRoomControlDialog(BuildContext context, Room room) {
             );
           }
 
+          // Guest actually arrived earlier than the booking was entered:
+          // move the stay's start back so the bill counts those days.
+          Future<void> changeCheckIn() async {
+            final DateTime now = DateTime.now();
+            final DateTime current = room.bookingTime ?? now;
+            final DateTime today = DateTime(now.year, now.month, now.day);
+            final DateTime? day = await showCustomDateSheet(
+              context: dialogContext,
+              initialDate: DateTime(current.year, current.month, current.day),
+              firstDate: today.subtract(const Duration(days: 60)),
+              lastDate: today,
+            );
+            if (day == null || !dialogContext.mounted) return;
+            final TimeOfDay? time = await showCustomTimeSheet(
+              context: dialogContext,
+              initialTime: TimeOfDay.fromDateTime(current),
+              title: 'Check-in time',
+            );
+            if (time == null || !dialogContext.mounted) return;
+            final DateTime start = DateTime(
+              day.year,
+              day.month,
+              day.day,
+              time.hour,
+              time.minute,
+            );
+            if (start.isAfter(now)) {
+              ScaffoldMessenger.of(dialogContext).showSnackBar(
+                const SnackBar(
+                  content: Text('Check-in cannot be in the future.'),
+                ),
+              );
+              return;
+            }
+            // Keep the planned checkout the same number of days after start.
+            final DateTime? end = room.bookingEndTime;
+            if (end != null && room.days > 0) {
+              room.bookingEndTime = DateTime(
+                start.year,
+                start.month,
+                start.day + room.days,
+                end.hour,
+                end.minute,
+              );
+            }
+            room.bookingTime = start;
+            room.bookingDate = DateTime(start.year, start.month, start.day);
+            updateDialog(() {});
+          }
+
           void setGst(bool enabled) {
             room.applyGst = enabled;
             updateDialog(() {});
+          }
+
+          // Adding GST asks for the customer's GSTIN for the invoice. It is
+          // optional: Skip adds GST without it.
+          Future<void> addGst() async {
+            final controller = TextEditingController(text: room.guestGstNumber);
+            String? error;
+            final String? gstin = await showCustomBottomSheet<String>(
+              context: dialogContext,
+              builder: (BuildContext gstContext) => StatefulBuilder(
+                builder: (context, setSheet) {
+                  void save() {
+                    final value = controller.text.trim().toUpperCase();
+                    if (value.isNotEmpty &&
+                        !RegExp(r'^[0-9A-Z]{15}$').hasMatch(value)) {
+                      setSheet(
+                        () => error =
+                            'GSTIN has 15 letters/numbers. '
+                            'Check it or leave it empty.',
+                      );
+                      return;
+                    }
+                    Navigator.pop(gstContext, value);
+                  }
+
+                  return CustomDialog(
+                    title: Text(
+                      room.applyGst
+                          ? "Customer GST number"
+                          : "Add GST (${HotelSettingsStore.gstRateLabel()}%)",
+                    ),
+                    content: SizedBox(
+                      width: 400,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          CustomTextField(
+                            controller: controller,
+                            autofocus: true,
+                            textCapitalization: TextCapitalization.characters,
+                            textInputAction: TextInputAction.done,
+                            decoration: InputDecoration(
+                              labelText: "Customer GSTIN (optional)",
+                              hintText: "e.g. 23ABCDE1234F1Z5",
+                              prefixIcon: const Icon(
+                                Icons.receipt_long_rounded,
+                              ),
+                              errorText: error,
+                            ),
+                            onSubmitted: (_) => save(),
+                          ),
+                          const Text(
+                            "Printed on the bill for the customer's GST "
+                            "claim. Leave empty if they don't have one.",
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: CustomColors.muted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    actions: [
+                      CustomButton.text(
+                        onPressed: () => Navigator.pop(gstContext, ''),
+                        child: const Text("Skip"),
+                      ),
+                      CustomButton.icon(
+                        onPressed: save,
+                        icon: const Icon(Icons.check_rounded),
+                        label: Text(room.applyGst ? "Save" : "Add GST"),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            );
+            if (gstin == null) return;
+            room.guestGstNumber = gstin;
+            setGst(true);
           }
 
           void viewBill() {
@@ -389,7 +692,7 @@ Future<String?> showRoomControlDialog(BuildContext context, Room room) {
                               Text(
                                 "Room Rent : "
                                 "₹${room.bookingRate} × "
-                                "${room.days} Days",
+                                "${billDays()} Days",
                               ),
                               Text("Room Bill : ₹${roomBill()}"),
                               const Divider(),
@@ -530,7 +833,10 @@ Future<String?> showRoomControlDialog(BuildContext context, Room room) {
                         "${room.bookingDate!.month.toString().padLeft(2, "0")}-"
                         "${room.bookingDate!.year}",
                       ),
-                    Text("Stay : ${room.days} Days"),
+                    Text(
+                      "Stay : ${room.days} days booked · "
+                      "${billDays()} days billed so far",
+                    ),
                     LiveStayDuration(
                       start: room.bookingTime,
                       checkout: room.checkoutTime,
@@ -574,7 +880,16 @@ Future<String?> showRoomControlDialog(BuildContext context, Room room) {
                       child: CustomButton.icon(
                         onPressed: addDays,
                         icon: const Icon(Icons.more_time_rounded),
-                        label: const Text("Add days"),
+                        label: const Text("Change days"),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: CustomButton.outlineIcon(
+                        onPressed: changeCheckIn,
+                        icon: const Icon(Icons.history_rounded),
+                        label: const Text("Change check-in date"),
                       ),
                     ),
                     const SizedBox(height: 8),
@@ -616,6 +931,15 @@ Future<String?> showRoomControlDialog(BuildContext context, Room room) {
                         },
                         icon: const Icon(Icons.visibility_rounded),
                         label: const Text("View booking"),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    SizedBox(
+                      width: double.infinity,
+                      child: CustomButton.outlineIcon(
+                        onPressed: editGuest,
+                        icon: const Icon(Icons.edit_note_rounded),
+                        label: const Text("Edit guest details"),
                       ),
                     ),
 
@@ -664,7 +988,7 @@ Future<String?> showRoomControlDialog(BuildContext context, Room room) {
 
                     GestureDetector(
                       behavior: HitTestBehavior.opaque,
-                      onTap: room.applyGst ? null : () => setGst(true),
+                      onTap: addGst,
                       onDoubleTap: room.applyGst ? () => setGst(false) : null,
                       child: IgnorePointer(
                         child: SizedBox(
@@ -675,6 +999,7 @@ Future<String?> showRoomControlDialog(BuildContext context, Room room) {
                             label: Text(
                               room.applyGst
                                   ? "GST ${HotelSettingsStore.gstRateLabel()}% ADDED"
+                                        "${room.guestGstNumber.isEmpty ? '' : ' · ${room.guestGstNumber}'}"
                                   : "ADD GST (${HotelSettingsStore.gstRateLabel()}%)",
                             ),
                           ),

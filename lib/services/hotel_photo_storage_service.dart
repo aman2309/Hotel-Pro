@@ -24,13 +24,16 @@ import 'phone_auth_service.dart';
 import 'hotel_sync_plan.dart';
 import 'hotel_cloud_sync_service.dart';
 
+/// Small, still-readable ID photo for upload: longest side 1024 px, JPEG,
+/// quality lowered until it is about 150 KB, so saved photos load fast.
 Uint8List compressHotelIdPhoto(Uint8List bytes) {
   final img.Image? decoded = img.decodeImage(bytes);
   if (decoded == null) {
     return bytes;
   }
   img.Image frame = decoded;
-  const int maxEdge = 1600;
+  const int maxEdge = 1024;
+  const int targetBytes = 150 * 1024;
   if (frame.width > maxEdge || frame.height > maxEdge) {
     if (frame.width >= frame.height) {
       frame = img.copyResize(frame, width: maxEdge);
@@ -38,10 +41,10 @@ Uint8List compressHotelIdPhoto(Uint8List bytes) {
       frame = img.copyResize(frame, height: maxEdge);
     }
   }
-  int quality = 82;
+  int quality = 72;
   Uint8List out = Uint8List.fromList(img.encodeJpg(frame, quality: quality));
-  while (out.length > HotelPhotoRef.maxBytes && quality > 45) {
-    quality -= 12;
+  while (out.length > targetBytes && quality > 45) {
+    quality -= 9;
     out = Uint8List.fromList(img.encodeJpg(frame, quality: quality));
   }
   return out.length <= HotelPhotoRef.maxBytes ? out : bytes;
@@ -978,6 +981,206 @@ class HotelPhotoStorageService extends ChangeNotifier {
     return value;
   }
 
+  /// Saved guest details + ID photos for a mobile number, for the booking
+  /// form. Tries every local guest record with that number (older records may
+  /// have no photos), then the cloud guest records, so a guest saved on
+  /// another device after this login is found too.
+  /// Test hook: replaces the network lookup in widget tests.
+  @visibleForTesting
+  Future<SavedGuestLookup> Function(String mobile)? debugLookupOverride;
+
+  Future<SavedGuestLookup> lookupSavedGuest(
+    String mobile, {
+    List<Customer> localMatches = const <Customer>[],
+  }) async {
+    final override = debugLookupOverride;
+    if (override != null) return override(mobile);
+    final String ten = _tenDigits(mobile);
+    if (ten.length != 10) return const SavedGuestLookup();
+    debugPrint(
+      '[PHOTO_LOAD] lookup start mobile=$ten local=${localMatches.length}',
+    );
+    Customer? info = localMatches.isEmpty ? null : localMatches.first;
+    String front = '';
+    String back = '';
+    String? failure;
+
+    // Photos already on this device show at once.
+    for (final Customer guest in localMatches) {
+      if (front.isEmpty &&
+          HotelPhotoRef.looksLikePhotoBytes(guest.idFrontPhotoPath)) {
+        front = guest.idFrontPhotoPath;
+      }
+      if (back.isEmpty &&
+          HotelPhotoRef.looksLikePhotoBytes(guest.idBackPhotoPath)) {
+        back = guest.idBackPhotoPath;
+      }
+    }
+    if (front.isNotEmpty && back.isNotEmpty && info != null) {
+      return SavedGuestLookup(guest: info, front: front, back: back);
+    }
+
+    // One server call returns the saved details and both ID photos.
+    final _ServerGuest? server = await _serverLookup(ten);
+    if (server != null) {
+      info ??= server.guest;
+      if (front.isEmpty) front = server.front;
+      if (back.isEmpty) back = server.back;
+      // Keep the bytes on the local record so the next lookup is instant.
+      final Customer? local = localMatches.isEmpty ? null : localMatches.first;
+      if (local != null) {
+        if (!HotelPhotoRef.looksLikePhotoBytes(local.idFrontPhotoPath) &&
+            server.front.isNotEmpty) {
+          local.idFrontPhotoPath = server.front;
+        }
+        if (!HotelPhotoRef.looksLikePhotoBytes(local.idBackPhotoPath) &&
+            server.back.isNotEmpty) {
+          local.idBackPhotoPath = server.back;
+        }
+      }
+      debugPrint(
+        '[PHOTO_LOAD] server lookup front=${front.length} back=${back.length}',
+      );
+      return SavedGuestLookup(guest: info, front: front, back: back);
+    }
+
+    Future<void> tryGuest(Customer guest) async {
+      // Both sides in parallel; one slow side must not hold up the other.
+      final List<String?> sides = await Future.wait(<Future<String?>>[
+        front.isEmpty
+            ? guestPhotoBase64(guest, front: true)
+            : Future<String?>.value(null),
+        back.isEmpty
+            ? guestPhotoBase64(guest, front: false)
+            : Future<String?>.value(null),
+      ]);
+      if (front.isEmpty) front = sides[0] ?? '';
+      if (back.isEmpty) back = sides[1] ?? '';
+      for (final side in <String>['front', 'back']) {
+        failure ??= _guestPhotoFailures['${guest.customerId}:$side'];
+      }
+    }
+
+    final Set<String> tried = <String>{};
+    // Records that already hold photo bytes first, then the rest.
+    final List<Customer> ordered = <Customer>[
+      ...localMatches.where(
+        (c) =>
+            HotelPhotoRef.looksLikePhotoBytes(c.idFrontPhotoPath) ||
+            HotelPhotoRef.looksLikePhotoBytes(c.idBackPhotoPath),
+      ),
+      ...localMatches,
+    ];
+    for (final Customer guest in ordered) {
+      if (front.isNotEmpty && back.isNotEmpty) break;
+      if (!tried.add(
+        guest.customerId.isEmpty
+            ? 'local:${identityHashCode(guest)}'
+            : guest.customerId,
+      )) {
+        continue;
+      }
+      await tryGuest(guest);
+    }
+
+    debugPrint(
+      '[PHOTO_LOAD] local done front=${front.length} back=${back.length}',
+    );
+    if ((front.isEmpty || back.isEmpty || info == null) && isAvailable) {
+      try {
+        final String? businessId = await _businessId();
+        if (businessId != null) {
+          final snap = await HotelFirestoreService.instance
+              .col(businessId, 'guests')
+              .where('mobile', whereIn: <String>[ten, '+91$ten', '91$ten'])
+              .get(const GetOptions(source: Source.server));
+          final List<Customer> cloud = HotelCloudCodec(
+            deviceId: 'lookup',
+          ).guestsFromCloud(snap.docs.map((d) => d.data()));
+          // Newest record first, so the latest photo wins.
+          cloud.sort(
+            (a, b) => _updatedAt(snap, b).compareTo(_updatedAt(snap, a)),
+          );
+          for (final Customer guest in cloud) {
+            info ??= guest;
+            if (front.isNotEmpty && back.isNotEmpty) break;
+            if (!tried.add(guest.customerId)) continue;
+            await tryGuest(guest);
+          }
+        }
+      } catch (error) {
+        failure ??= error.toString();
+        debugPrint('[PHOTO_LOAD] mobile lookup failed: $error');
+      }
+    }
+    return SavedGuestLookup(
+      guest: info,
+      front: front,
+      back: back,
+      failure: front.isEmpty || back.isEmpty ? failure : null,
+    );
+  }
+
+  /// Null when the server could not be asked (offline, old server); the
+  /// caller then falls back to per-photo downloads.
+  Future<_ServerGuest?> _serverLookup(String ten) async {
+    if (!isAvailable) return null;
+    try {
+      final String? businessId = await _businessId();
+      if (businessId == null) return null;
+      final HttpsCallableResult<dynamic> result =
+          await FirebaseFunctions.instanceFor(region: 'asia-south1')
+              .httpsCallable(
+                'lookupGuest',
+                options: HttpsCallableOptions(
+                  timeout: const Duration(seconds: 30),
+                ),
+              )
+              .call(<String, dynamic>{'businessId': businessId, 'mobile': ten});
+      final dynamic data = result.data;
+      if (data is! Map) return null;
+      String photo(dynamic raw) {
+        final String value = (raw ?? '').toString();
+        return HotelPhotoRef.looksLikePhotoBytes(value) ? value : '';
+      }
+
+      final dynamic g = data['guest'];
+      return _ServerGuest(
+        guest: g is Map
+            ? Customer(
+                customerId: (g['customerId'] ?? '').toString(),
+                mobile: (g['mobile'] ?? ten).toString(),
+                guestName: (g['guestName'] ?? '').toString(),
+                address: (g['address'] ?? '').toString(),
+                idType: (g['idType'] ?? '').toString(),
+                idNumber: (g['idNumber'] ?? '').toString(),
+              )
+            : null,
+        front: photo(data['front']),
+        back: photo(data['back']),
+      );
+    } catch (error) {
+      debugPrint('[PHOTO_LOAD] server lookup failed: $error');
+      return null;
+    }
+  }
+
+  static int _updatedAt(QuerySnapshot<Map<String, dynamic>> snap, Customer c) {
+    for (final doc in snap.docs) {
+      if (doc.id == c.customerId || doc.data()['customerId'] == c.customerId) {
+        final dynamic at =
+            doc.data()['photoUpdatedAt'] ?? doc.data()['updatedAtMs'];
+        return at is num ? at.toInt() : 0;
+      }
+    }
+    return 0;
+  }
+
+  static String _tenDigits(String mobile) {
+    final String digits = mobile.replaceAll(RegExp(r'\D'), '');
+    return digits.length > 10 ? digits.substring(digits.length - 10) : digits;
+  }
+
   /// Warms both sides for actions that need bytes immediately (print/edit).
   Future<void> hydrateGuestPhotos(Customer guest) async {
     await Future.wait(<Future<String?>>[
@@ -1035,8 +1238,8 @@ class HotelPhotoStorageService extends ChangeNotifier {
   }) async {
     final String side = front ? 'front' : 'back';
     final String key = '$businessId:$guestId:$side';
-    final String? known = _guestPaths[key];
-    if (known != null) return known;
+    // Always read the current doc: a new ID upload moves the photo to a new
+    // content-versioned path, so a cached path can point at an old photo.
     final snap = await HotelFirestoreService.instance
         .col(businessId, 'guests')
         .doc(guestId)
@@ -1048,8 +1251,8 @@ class HotelPhotoStorageService extends ChangeNotifier {
       _guestPaths[key] = path;
       return path;
     }
-    final bool flagged = doc[front ? 'hasFrontPhoto' : 'hasBackPhoto'] == true;
-    if (!flagged) return null;
+    // No path recorded (e.g. the photo uploaded but its record update was
+    // missed): still ask; the server returns the newest photo in Storage.
     return front
         ? HotelPhotoPaths.front(businessId, guestId)
         : HotelPhotoPaths.back(businessId, guestId);
@@ -1448,12 +1651,41 @@ class HotelPhotoStorageService extends ChangeNotifier {
     }
   }
 
+  DateTime? _lastWarmUp;
+
+  /// Wakes the `getGuestPhoto` function (cold starts take seconds) before a
+  /// saved guest's photos are needed. Cheap: the call is rejected at once.
+  void warmUpPhotoServer() {
+    if (!isAvailable) return;
+    final DateTime now = DateTime.now();
+    if (_lastWarmUp != null &&
+        now.difference(_lastWarmUp!) < const Duration(minutes: 5)) {
+      return;
+    }
+    _lastWarmUp = now;
+    unawaited(
+      FirebaseFunctions.instanceFor(region: 'asia-south1')
+          .httpsCallable('lookupGuest')
+          .call(<String, dynamic>{})
+          .then((_) {}, onError: (_) {}),
+    );
+  }
+
   /// Phones read Storage directly. Browsers cannot without a bucket CORS
   /// rule, so the web app asks the `getGuestPhoto` Cloud Function, which
   /// checks the same owner rule as storage.rules and returns the bytes.
   Future<Uint8List?> _fetchStorageBytes(String path) async {
     if (!kIsWeb) {
-      return FirebaseStorage.instance.ref(path).getData(HotelPhotoRef.maxBytes);
+      try {
+        final Uint8List? direct = await FirebaseStorage.instance
+            .ref(path)
+            .getData(HotelPhotoRef.maxBytes);
+        if (direct != null && direct.isNotEmpty) return direct;
+      } catch (error) {
+        // Missing at this exact path (old/unversioned record) or blocked:
+        // the function finds the guest's newest photo on the server.
+        debugPrint('[PHOTO_LOAD] direct download failed path=$path: $error');
+      }
     }
     final HttpsCallableResult<dynamic> result =
         await FirebaseFunctions.instanceFor(
@@ -1704,4 +1936,29 @@ class HotelPhotoStorageService extends ChangeNotifier {
       debugPrint('[$_logTag] $stack');
     }
   }
+}
+
+/// Result of [HotelPhotoStorageService.lookupSavedGuest].
+class _ServerGuest {
+  const _ServerGuest({this.guest, this.front = '', this.back = ''});
+  final Customer? guest;
+  final String front;
+  final String back;
+}
+
+class SavedGuestLookup {
+  const SavedGuestLookup({
+    this.guest,
+    this.front = '',
+    this.back = '',
+    this.failure,
+  });
+
+  /// Saved details (name, ID number, address); null for a new number.
+  final Customer? guest;
+  final String front;
+  final String back;
+
+  /// Set when a saved photo exists but could not be downloaded.
+  final String? failure;
 }

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../models/room.dart';
 import '../theme/custom_colors.dart';
@@ -38,6 +39,7 @@ class HotelDashboardView extends StatefulWidget {
 
 class _HotelDashboardViewState extends State<HotelDashboardView> {
   int _section = 0;
+  bool _sidebarCollapsed = false;
   String? _status;
   int? _busyRoom;
   static const _states = [
@@ -51,10 +53,13 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
     ('edit', 'Edit room', Icons.edit_outlined),
     ('customers', 'Guests', Icons.people_outline_rounded),
     ('reports', 'Reports', Icons.insights_rounded),
+    ('history', 'History', Icons.history_rounded),
     ('expenses', 'Expenses', Icons.account_balance_wallet_outlined),
     ('settings', 'Hotel settings', Icons.tune_rounded),
     ('delete', 'Delete room', Icons.delete_outline_rounded),
     ('contact', 'Contact us', Icons.support_agent_rounded),
+    ('plans', 'Membership plans', Icons.workspace_premium_outlined),
+    ('tutorials', 'Tutorials', Icons.smart_display_outlined),
     ('logout', 'Sign out', Icons.logout_rounded),
   ];
   Future<void> _options() async {
@@ -348,12 +353,12 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
     ),
   );
 
-  List<Widget> _home(BuildContext context) {
+  List<Widget> _home(BuildContext context, {bool web = false}) {
     final visible = widget.rooms
         .where((r) => _status == null || r.status == _status)
         .toList();
     return [
-      SliverToBoxAdapter(child: _statusTiles()),
+      SliverToBoxAdapter(child: web ? _kpiCards() : _statusTiles()),
       SliverToBoxAdapter(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 3, 8, 3),
@@ -413,11 +418,12 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
           sliver: SliverLayoutBuilder(
             builder: (context, constraints) => SliverGrid(
               gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: (constraints.crossAxisExtent / 106)
-                    .floor()
-                    .clamp(2, 8),
-                crossAxisSpacing: 8,
-                mainAxisSpacing: 8,
+                crossAxisCount:
+                    (constraints.crossAxisExtent / (web ? 150 : 106))
+                        .floor()
+                        .clamp(2, web ? 10 : 8),
+                crossAxisSpacing: web ? 14 : 8,
+                mainAxisSpacing: web ? 14 : 8,
                 mainAxisExtent:
                     128 +
                     (visible.any((r) => futureBookingLabel(r) != null)
@@ -537,7 +543,10 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
                 for (final a in _actions.where(
                   (a) => [
                     'customers',
+                    'history',
                     'expenses',
+                    'plans',
+                    'tutorials',
                     'contact',
                     'logout',
                   ].contains(a.$1),
@@ -554,8 +563,558 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
     ),
   ];
 
+  static const Color _webCanvas = Color(0xFFF2F3F7);
+  static const _webNav = [
+    (
+      'Dashboard',
+      Icons.space_dashboard_outlined,
+      Icons.space_dashboard_rounded,
+    ),
+    ('Rooms', Icons.meeting_room_outlined, Icons.meeting_room_rounded),
+    ('Reports', Icons.insights_outlined, Icons.insights_rounded),
+    ('Settings', Icons.settings_outlined, Icons.settings_rounded),
+  ];
+  static const _webQuick = [
+    ('customers', 'Guests', Icons.people_outline_rounded),
+    ('history', 'History', Icons.history_rounded),
+    ('expenses', 'Expenses', Icons.account_balance_wallet_outlined),
+    ('plans', 'Membership plans', Icons.workspace_premium_outlined),
+    ('tutorials', 'Tutorials', Icons.smart_display_outlined),
+    ('contact', 'Contact us', Icons.support_agent_rounded),
+  ];
+
+  /// Premium overview cards for the web dashboard (tap to filter).
+  Widget _kpiCards() {
+    final int total = widget.rooms.length;
+    Widget card({
+      required String label,
+      required int count,
+      required IconData icon,
+      required Color color,
+      required Color tint,
+      String? status,
+    }) {
+      final bool selected = status != null && _status == status;
+      final String share = total == 0
+          ? '—'
+          : '${(count * 100 / total).round()}% of rooms';
+      return Expanded(
+        child: Material(
+          color: CustomColors.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+            side: BorderSide(
+              color: selected ? color : CustomColors.border,
+              width: selected ? 1.6 : 1,
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () => setState(
+              () =>
+                  _status = status == null || _status == status ? null : status,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 16, 16, 16),
+              child: Row(
+                children: [
+                  Container(
+                    width: 46,
+                    height: 46,
+                    decoration: BoxDecoration(
+                      color: tint,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Icon(icon, color: color, size: 22),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          label.toUpperCase(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 10,
+                            letterSpacing: 1.1,
+                            fontWeight: FontWeight.w600,
+                            color: CustomColors.muted,
+                          ),
+                        ),
+                        Text(
+                          '$count',
+                          style: TextStyle(
+                            fontSize: 26,
+                            height: 1.2,
+                            fontWeight: FontWeight.w700,
+                            color: status == null ? CustomColors.text : color,
+                          ),
+                        ),
+                        Text(
+                          status == null ? 'Tap a card to filter' : share,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: CustomColors.muted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    int count(String status) =>
+        widget.rooms.where((r) => r.status == status).length;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 14),
+      child: Row(
+        spacing: 14,
+        children: [
+          card(
+            label: 'Total rooms',
+            count: total,
+            icon: Icons.apartment_rounded,
+            color: CustomColors.primary,
+            tint: CustomColors.neutralTint,
+          ),
+          card(
+            label: 'Available',
+            count: count('EMPTY'),
+            icon: Icons.check_circle_outline_rounded,
+            color: CustomColors.available,
+            tint: CustomColors.availableTint,
+            status: 'EMPTY',
+          ),
+          card(
+            label: 'Booked',
+            count: count('BOOKED'),
+            icon: Icons.bed_rounded,
+            color: CustomColors.booked,
+            tint: CustomColors.bookedTint,
+            status: 'BOOKED',
+          ),
+          card(
+            label: 'Cleaning',
+            count: count('CLEANING'),
+            icon: Icons.cleaning_services_outlined,
+            color: CustomColors.cleaning,
+            tint: CustomColors.cleaningTint,
+            status: 'CLEANING',
+          ),
+          card(
+            label: 'Closed',
+            count: count('CLOSED'),
+            icon: Icons.block_rounded,
+            color: CustomColors.closed,
+            tint: CustomColors.closedTint,
+            status: 'CLOSED',
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _webNavItem({
+    required String label,
+    required IconData icon,
+    required bool selected,
+    required VoidCallback onTap,
+    Color? color,
+  }) {
+    final Color tone =
+        color ?? (selected ? CustomColors.onButton : const Color(0xB3FFFFFF));
+    if (_sidebarCollapsed) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+        child: Tooltip(
+          message: label,
+          preferBelow: false,
+          child: Material(
+            color: selected
+                ? const Color(0x1FFFFFFF)
+                : CustomColors.transparent,
+            borderRadius: BorderRadius.circular(12),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: onTap,
+              child: SizedBox(
+                height: 44,
+                child: Center(child: Icon(icon, size: 21, color: tone)),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+      child: Material(
+        color: selected ? const Color(0x1FFFFFFF) : CustomColors.transparent,
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+            child: Row(
+              children: [
+                Icon(
+                  icon,
+                  size: 20,
+                  color:
+                      color ??
+                      (selected
+                          ? CustomColors.onButton
+                          : const Color(0xB3FFFFFF)),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                      color:
+                          color ??
+                          (selected
+                              ? CustomColors.onButton
+                              : const Color(0xB3FFFFFF)),
+                    ),
+                  ),
+                ),
+                if (selected)
+                  Container(
+                    width: 6,
+                    height: 6,
+                    decoration: const BoxDecoration(
+                      color: CustomColors.onButton,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _webSidebarLabel(String text) => _sidebarCollapsed
+      ? const Padding(
+          padding: EdgeInsets.fromLTRB(22, 14, 22, 8),
+          child: Divider(height: 1, color: Color(0x1FFFFFFF)),
+        )
+      : Padding(
+          padding: const EdgeInsets.fromLTRB(28, 18, 20, 8),
+          child: Text(
+            text,
+            style: const TextStyle(
+              fontSize: 10,
+              letterSpacing: 1.6,
+              fontWeight: FontWeight.w600,
+              color: Color(0x80FFFFFF),
+            ),
+          ),
+        );
+
+  Widget _webSidebar() => AnimatedContainer(
+    duration: const Duration(milliseconds: 200),
+    curve: Curves.easeOutCubic,
+    width: _sidebarCollapsed ? 76 : 252,
+    clipBehavior: Clip.hardEdge,
+    decoration: const BoxDecoration(
+      gradient: LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [CustomColors.splashStart, Color(0xFF26282E)],
+      ),
+    ),
+    child: SafeArea(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (_sidebarCollapsed)
+            const Padding(
+              padding: EdgeInsets.fromLTRB(18, 28, 18, 10),
+              child: AppIcon(
+                size: 40,
+                radius: 11,
+                color: CustomColors.onButton,
+              ),
+            )
+          else
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 28, 20, 10),
+              child: Row(
+                children: [
+                  const AppIcon(
+                    size: 40,
+                    radius: 11,
+                    color: CustomColors.onButton,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          widget.hotelName,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: CustomColors.onButton,
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                            height: 1.2,
+                            letterSpacing: 0.2,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        const Text(
+                          'Hotel Pro',
+                          style: TextStyle(
+                            color: Color(0x99FFFFFF),
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          Expanded(
+            child: ListView(
+              padding: EdgeInsets.zero,
+              children: [
+                _webSidebarLabel('MAIN'),
+                for (var i = 0; i < _webNav.length; i++)
+                  _webNavItem(
+                    label: _webNav[i].$1,
+                    icon: _section == i ? _webNav[i].$3 : _webNav[i].$2,
+                    selected: _section == i,
+                    onTap: () => _selectSection(i),
+                  ),
+                _webSidebarLabel('QUICK ACCESS'),
+                for (final q in _webQuick)
+                  _webNavItem(
+                    label: q.$2,
+                    icon: q.$3,
+                    selected: false,
+                    onTap: () => widget.onAction(q.$1),
+                  ),
+              ],
+            ),
+          ),
+          const Divider(height: 1, color: Color(0x1FFFFFFF)),
+          _webNavItem(
+            label: 'Sign out',
+            icon: Icons.logout_rounded,
+            selected: false,
+            color: const Color(0xFFF4A3B5),
+            onTap: () => widget.onAction('logout'),
+          ),
+          const SizedBox(height: 14),
+        ],
+      ),
+    ),
+  );
+
+  Widget _webTopBar() {
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    const days = [
+      'Monday',
+      'Tuesday',
+      'Wednesday',
+      'Thursday',
+      'Friday',
+      'Saturday',
+      'Sunday',
+    ];
+    final now = DateTime.now();
+    final String initial = widget.hotelName.trim().isEmpty
+        ? 'H'
+        : widget.hotelName.trim()[0].toUpperCase();
+    return Container(
+      height: 76,
+      padding: const EdgeInsets.fromLTRB(16, 0, 28, 0),
+      decoration: const BoxDecoration(
+        color: CustomColors.surface,
+        border: Border(bottom: BorderSide(color: CustomColors.border)),
+      ),
+      child: Row(
+        children: [
+          IconButton(
+            tooltip: _sidebarCollapsed ? 'Expand menu' : 'Collapse menu',
+            onPressed: () =>
+                setState(() => _sidebarCollapsed = !_sidebarCollapsed),
+            icon: const Icon(Icons.menu_rounded),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _webNav[_section].$1,
+                  style: const TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -.3,
+                  ),
+                ),
+                Text(
+                  '${days[now.weekday - 1]}, ${now.day} ${months[now.month - 1]} ${now.year}',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: CustomColors.muted,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const HotelCloudStatusChip(),
+          const SizedBox(width: 8),
+          IconButton(
+            tooltip: 'Refresh',
+            onPressed: widget.onRefresh,
+            icon: const Icon(Icons.refresh_rounded),
+          ),
+          const SizedBox(width: 14),
+          Container(
+            height: 40,
+            padding: const EdgeInsets.fromLTRB(4, 4, 14, 4),
+            decoration: BoxDecoration(
+              color: CustomColors.fieldBackground,
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Row(
+              children: [
+                CircleAvatar(
+                  radius: 16,
+                  backgroundColor: CustomColors.primary,
+                  child: Text(
+                    initial,
+                    style: const TextStyle(
+                      color: CustomColors.onButton,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 240),
+                  child: Text(
+                    widget.hotelName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w800,
+                      color: CustomColors.text,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _webLayout(BuildContext context) => Scaffold(
+    backgroundColor: _webCanvas,
+    body: Row(
+      children: [
+        _webSidebar(),
+        Expanded(
+          child: Column(
+            children: [
+              _webTopBar(),
+              Expanded(
+                child: IndexedStack(
+                  index: _section,
+                  children: [
+                    for (final section in [0, 1, 2, 3])
+                      RefreshIndicator(
+                        onRefresh: widget.onRefresh,
+                        child: Align(
+                          alignment: Alignment.topCenter,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 1360),
+                            child: CustomScrollView(
+                              key: PageStorageKey('hotel-web-section-$section'),
+                              physics: const AlwaysScrollableScrollPhysics(),
+                              slivers: [
+                                const SliverToBoxAdapter(
+                                  child: SizedBox(height: 16),
+                                ),
+                                ...(widget.roomsLoading && section < 2
+                                    ? const [
+                                        SliverFillRemaining(
+                                          hasScrollBody: false,
+                                          child: Center(
+                                            child: CircularProgressIndicator(),
+                                          ),
+                                        ),
+                                      ]
+                                    : section == 0
+                                    ? _home(context, web: true)
+                                    : section == 1
+                                    ? _editRooms()
+                                    : section == 2
+                                    ? _reports()
+                                    : _settings()),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) =>
+      kIsWeb && MediaQuery.sizeOf(context).width >= 1000
+      ? _webLayout(context)
+      : _mobileLayout(context);
+
+  Widget _mobileLayout(BuildContext context) => Scaffold(
     appBar: AppBar(
       backgroundColor: CustomColors.background,
       foregroundColor: CustomColors.text,
@@ -568,7 +1127,12 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
         widget.hotelName,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+        style: const TextStyle(
+          fontSize: 21,
+          fontWeight: FontWeight.w800,
+          letterSpacing: 0.2,
+          color: CustomColors.text,
+        ),
       ),
       actions: [
         IconButton(

@@ -1,3 +1,4 @@
+import '../widgets/shimmer_box.dart';
 import '../widgets/date_time_field.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/custom_bottom_sheet.dart';
@@ -17,6 +18,7 @@ import '../services/hotel_photo_storage_service.dart';
 import '../services/hotel_photo_upload_debug.dart';
 import '../services/id_card_ocr.dart';
 import '../stores/customer_store.dart';
+import '../stores/hotel_settings_store.dart';
 import '../widgets/membership_expired_dialog.dart';
 
 Future<bool?> showBookingDialog(
@@ -68,11 +70,43 @@ Future<bool?> showBookingDialog(
   }
 
   DateTime selectedBookingDate = dateOnly(DateTime.now());
-  TimeOfDay fromTime = const TimeOfDay(hour: 12, minute: 0);
+  // Future bookings are a mobile-number enquiry only: no guest lookup, no ID.
+  bool futureMode() =>
+      dateOnly(selectedBookingDate).isAfter(dateOnly(DateTime.now()));
+  // Guest already checked in on an earlier day: the stay (and its bill)
+  // starts from that date and check-in time.
+  bool pastCheckIn() =>
+      dateOnly(selectedBookingDate).isBefore(dateOnly(DateTime.now()));
+  // The future guest has arrived (booking date is today or past): prefill the
+  // reserved number and terms, and book it like any of today's bookings.
+  final bool futureArrived =
+      room.futureBooking &&
+      room.futureBookingDate != null &&
+      !dateOnly(room.futureBookingDate!).isAfter(dateOnly(DateTime.now()));
+  bool arrivalLookupStarted = false;
+  // Defaults follow the hotel's check-in / check-out times from Settings.
+  TimeOfDay fromTime = TimeOfDay(
+    hour: HotelSettingsStore.checkInMinutes ~/ 60,
+    minute: HotelSettingsStore.checkInMinutes % 60,
+  );
   bool customTimes = false;
-  TimeOfDay toTime = const TimeOfDay(hour: 11, minute: 0);
+  TimeOfDay toTime = TimeOfDay(
+    hour: HotelSettingsStore.checkOutMinutes ~/ 60,
+    minute: HotelSettingsStore.checkOutMinutes % 60,
+  );
 
   String paymentMode = "Cash";
+  if (futureArrived) {
+    mobileController.text = room.futureMobile;
+    if (room.futureBookingRate > 0) {
+      rentController.text = room.futureBookingRate.toString();
+    }
+    if (room.futureDays > 0) daysController.text = room.futureDays.toString();
+    advanceController.text = room.futureAdvance.toString();
+    if (room.futurePaymentMode.isNotEmpty) {
+      paymentMode = room.futurePaymentMode;
+    }
+  }
 
   String idFrontPhoto = "";
   String idBackPhoto = "";
@@ -80,6 +114,26 @@ Future<bool?> showBookingDialog(
   final List<Map<String, dynamic>> extraGuestControllers = [];
 
   String lastLookedUpMobile = "";
+  // Photos filled from a saved guest (not picked by the user), so a later
+  // lookup of another number can replace them.
+  String lookupFrontPhoto = "";
+  String lookupBackPhoto = "";
+  bool loadingSavedPhotos = false;
+  // The form's latest setState/context. A saved-photo lookup finishes
+  // seconds later and must update the form as it is then, not as it was
+  // when the lookup started.
+  StateSetter? refreshForm;
+  BuildContext? formContext;
+  bool formClosed = false;
+  int savedLookupGeneration = 0;
+  // Saved-guest lookups finish after a network call. They change the form
+  // state and bump this, which rebuilds the form whatever context it has now,
+  // so a finished lookup always replaces the loader.
+  final ValueNotifier<int> lookupTick = ValueNotifier<int>(0);
+  void updateLookup(VoidCallback change) {
+    change();
+    if (!formClosed) lookupTick.value++;
+  }
 
   String formatDate(DateTime date) {
     String day = date.day.toString().padLeft(2, "0");
@@ -114,1247 +168,1579 @@ Future<bool?> showBookingDialog(
 
   Uint8List? photoBytes(String photoData) => hotelPhotoBytes(photoData);
 
+  // Start the photo server now so a saved guest's photos load fast later.
+  HotelPhotoStorageService.instance.warmUpPhotoServer();
+
   return showCustomBottomSheet<bool>(
     context: context,
     barrierDismissible: false,
     builder: (BuildContext bookingContext) {
-      return StatefulBuilder(
-        builder: (BuildContext dialogContext, StateSetter updateBookingForm) {
-          Future<ImageSource?> choosePhotoSource() async {
-            return showCustomBottomSheet<ImageSource>(
-              context: dialogContext,
-              builder: (BuildContext sheetContext) {
-                return SafeArea(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      ListTile(
-                        leading: const Icon(Icons.camera_alt_rounded),
-                        title: const Text("Camera"),
-                        onTap: () {
-                          Navigator.pop(sheetContext, ImageSource.camera);
-                        },
-                      ),
-                      ListTile(
-                        leading: const Icon(Icons.photo_library_rounded),
-                        title: const Text("Gallery"),
-                        onTap: () {
-                          Navigator.pop(sheetContext, ImageSource.gallery);
-                        },
-                      ),
-                    ],
-                  ),
-                );
-              },
-            );
-          }
-
-          Future<XFile?> pickIdPhoto() async {
-            final ImageSource? source = await choosePhotoSource();
-
-            if (source == null) {
-              return null;
-            }
-
-            await Future<void>.delayed(const Duration(milliseconds: 200));
-
-            if (!dialogContext.mounted) {
-              return null;
-            }
-
-            try {
-              return await imagePicker.pickImage(
-                source: source,
-                imageQuality: 92,
-                maxWidth: 2200,
-                maxHeight: 2200,
-              );
-            } catch (error) {
-              if (dialogContext.mounted) {
-                showAppToast(
-                  dialogContext,
-                  'Could not open camera or gallery. Check photo permissions and try again.',
-                );
-              }
-              debugPrint('[BOOKING] Photo picker failed: $error');
-              return null;
-            }
-          }
-
-          Future<Uint8List?> readIdPhoto(XFile image) async {
-            try {
-              final bytes = await image.readAsBytes();
-              if (bytes.isEmpty) throw StateError('Empty image');
-              return bytes;
-            } catch (error) {
-              if (dialogContext.mounted) {
-                showAppToast(
-                  dialogContext,
-                  'Could not read this photo. Select it again from camera or gallery.',
-                );
-              }
-              debugPrint('[BOOKING] Photo read failed: $error');
-              return null;
-            }
-          }
-
-          Future<void> fillFromIdPhoto({
-            required String path,
-            required Uint8List bytes,
-            required TextEditingController nameField,
-            required TextEditingController idField,
-            required TextEditingController addressField,
-          }) async {
-            IdCardScan scan = path.isNotEmpty
-                ? await IdCardOcr.scanFile(path)
-                : const IdCardScan();
-
-            if (scan.isEmpty) {
-              scan = await IdCardOcr.scanBytes(bytes);
-            }
-
-            if (!dialogContext.mounted || saving) {
-              return;
-            }
-
-            if (scan.isEmpty) {
-              showAppToast(
-                dialogContext,
-                'Photo selected. Could not auto-read the ID; enter the guest details manually.',
-                error: false,
-              );
-              return;
-            }
-
-            bool filled = false;
-
-            updateBookingForm(() {
-              if (IdCardOcr.shouldReplaceName(nameField.text, scan.name)) {
-                nameField.text = scan.name!;
-                filled = true;
-              }
-              if (IdCardOcr.shouldReplaceId(idField.text, scan.idNumber)) {
-                idField.text = scan.idNumber!;
-                filled = true;
-              }
-              if (IdCardOcr.shouldReplaceAddress(
-                addressField.text,
-                scan.address,
-              )) {
-                addressField.text = scan.address!;
-                filled = true;
-              }
-            });
-
-            if (filled && dialogContext.mounted) {
-              showAppToast(
-                dialogContext,
-                'Guest details filled from ID photo.',
-                error: false,
+      return ValueListenableBuilder<int>(
+        valueListenable: lookupTick,
+        builder: (_, _, _) => StatefulBuilder(
+          builder: (BuildContext dialogContext, StateSetter updateBookingForm) {
+            refreshForm = updateBookingForm;
+            formContext = dialogContext;
+            Future<ImageSource?> choosePhotoSource() async {
+              return showCustomBottomSheet<ImageSource>(
+                context: dialogContext,
+                builder: (BuildContext sheetContext) {
+                  return SafeArea(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ListTile(
+                          leading: const Icon(Icons.camera_alt_rounded),
+                          title: const Text("Camera"),
+                          onTap: () {
+                            Navigator.pop(sheetContext, ImageSource.camera);
+                          },
+                        ),
+                        ListTile(
+                          leading: const Icon(Icons.photo_library_rounded),
+                          title: const Text("Gallery"),
+                          onTap: () {
+                            Navigator.pop(sheetContext, ImageSource.gallery);
+                          },
+                        ),
+                      ],
+                    ),
+                  );
+                },
               );
             }
-          }
 
-          Future<void> pickFrontPhoto() async {
-            final XFile? image = await pickIdPhoto();
+            Future<XFile?> pickIdPhoto() async {
+              final ImageSource? source = await choosePhotoSource();
 
-            if (image == null) {
-              return;
-            }
+              if (source == null) {
+                return null;
+              }
 
-            final Uint8List? bytes = await readIdPhoto(image);
-            if (bytes == null || !dialogContext.mounted || saving) return;
+              await Future<void>.delayed(const Duration(milliseconds: 200));
 
-            updateBookingForm(() {
-              idFrontPhoto = base64Encode(bytes);
-            });
+              if (!dialogContext.mounted) {
+                return null;
+              }
 
-            await fillFromIdPhoto(
-              path: image.path,
-              bytes: bytes,
-              nameField: nameController,
-              idField: idController,
-              addressField: addressController,
-            );
-
-            backPhotoFocus.requestFocus();
-          }
-
-          Future<void> pickBackPhoto() async {
-            final XFile? image = await pickIdPhoto();
-
-            if (image == null) {
-              return;
-            }
-
-            final Uint8List? bytes = await readIdPhoto(image);
-            if (bytes == null || !dialogContext.mounted || saving) return;
-
-            updateBookingForm(() {
-              idBackPhoto = base64Encode(bytes);
-            });
-
-            await fillFromIdPhoto(
-              path: image.path,
-              bytes: bytes,
-              nameField: nameController,
-              idField: idController,
-              addressField: addressController,
-            );
-
-            nameFocus.requestFocus();
-          }
-
-          void searchCustomer() {
-            final String mobile = CustomerStore.normalizedMobile(
-              mobileController.text,
-            );
-
-            if (mobile.length < 10) {
-              nameFocus.requestFocus();
-              return;
-            }
-
-            final bool alreadyLookedUp = mobile == lastLookedUpMobile;
-            lastLookedUpMobile = mobile;
-
-            final Customer? oldCustomer = CustomerStore.findByMobile(mobile);
-
-            if (oldCustomer != null) {
-              updateBookingForm(() {
-                nameController.text = oldCustomer.guestName;
-                idController.text = oldCustomer.idNumber;
-                addressController.text = oldCustomer.address;
-                if (idFrontPhoto.isEmpty) {
-                  idFrontPhoto = oldCustomer.idFrontPhotoPath;
+              try {
+                return await imagePicker.pickImage(
+                  source: source,
+                  imageQuality: 80,
+                  maxWidth: 1600,
+                  maxHeight: 1600,
+                );
+              } catch (error) {
+                if (dialogContext.mounted) {
+                  showAppToast(
+                    dialogContext,
+                    'Could not open camera or gallery. Check photo permissions and try again.',
+                  );
                 }
-                if (idBackPhoto.isEmpty) {
-                  idBackPhoto = oldCustomer.idBackPhotoPath;
+                debugPrint('[BOOKING] Photo picker failed: $error');
+                return null;
+              }
+            }
+
+            Future<Uint8List?> readIdPhoto(XFile image) async {
+              try {
+                final bytes = await image.readAsBytes();
+                if (bytes.isEmpty) throw StateError('Empty image');
+                return bytes;
+              } catch (error) {
+                if (dialogContext.mounted) {
+                  showAppToast(
+                    dialogContext,
+                    'Could not read this photo. Select it again from camera or gallery.',
+                  );
+                }
+                debugPrint('[BOOKING] Photo read failed: $error');
+                return null;
+              }
+            }
+
+            Future<void> fillFromIdPhoto({
+              required String path,
+              required Uint8List bytes,
+              required TextEditingController nameField,
+              required TextEditingController idField,
+              required TextEditingController addressField,
+            }) async {
+              IdCardScan scan = path.isNotEmpty
+                  ? await IdCardOcr.scanFile(path)
+                  : const IdCardScan();
+
+              if (scan.isEmpty) {
+                scan = await IdCardOcr.scanBytes(bytes);
+              }
+
+              if (!dialogContext.mounted || saving) {
+                return;
+              }
+
+              if (scan.isEmpty) {
+                showAppToast(
+                  dialogContext,
+                  'Photo selected. Could not auto-read the ID; enter the guest details manually.',
+                  error: false,
+                );
+                return;
+              }
+
+              bool filled = false;
+
+              updateBookingForm(() {
+                if (IdCardOcr.shouldReplaceName(nameField.text, scan.name)) {
+                  nameField.text = scan.name!;
+                  filled = true;
+                }
+                if (IdCardOcr.shouldReplaceId(idField.text, scan.idNumber)) {
+                  idField.text = scan.idNumber!;
+                  filled = true;
+                }
+                if (IdCardOcr.shouldReplaceAddress(
+                  addressField.text,
+                  scan.address,
+                )) {
+                  addressField.text = scan.address!;
+                  filled = true;
                 }
               });
 
-              // Saved photos stay in Storage until this booking needs them.
-              unawaited(() async {
-                await HotelPhotoStorageService.instance.hydrateGuestPhotos(
-                  oldCustomer,
-                );
-                if (!dialogContext.mounted) return;
-                updateBookingForm(() {
-                  if (idFrontPhoto.isEmpty) {
-                    idFrontPhoto = oldCustomer.idFrontPhotoPath;
-                  }
-                  if (idBackPhoto.isEmpty) {
-                    idBackPhoto = oldCustomer.idBackPhotoPath;
-                  }
-                });
-              }());
-
-              if (!alreadyLookedUp) {
+              if (filled && dialogContext.mounted) {
                 showAppToast(
                   dialogContext,
-                  'Saved guest details loaded.',
+                  'Guest details filled from ID photo.',
                   error: false,
                 );
               }
-
-              rentFocus.requestFocus();
-            } else if (!alreadyLookedUp) {
-              frontPhotoFocus.requestFocus();
             }
-          }
 
-          Future<void> selectBookingDate() async {
-            final DateTime today = dateOnly(DateTime.now());
-            final DateTime initialDate = selectedBookingDate.isBefore(today)
-                ? today
-                : selectedBookingDate;
+            Future<void> pickFrontPhoto() async {
+              final XFile? image = await pickIdPhoto();
 
-            DateTime? pickedDate = await showCustomDateSheet(
-              context: dialogContext,
-              initialDate: initialDate,
-              firstDate: today,
-              lastDate: DateTime(DateTime.now().year + 3),
-            );
+              if (image == null) {
+                return;
+              }
 
-            if (!dialogContext.mounted) return;
-            if (pickedDate != null) {
+              final Uint8List? bytes = await readIdPhoto(image);
+              if (bytes == null || !dialogContext.mounted || saving) return;
+
               updateBookingForm(() {
-                selectedBookingDate = dateOnly(pickedDate);
+                idFrontPhoto = base64Encode(bytes);
               });
-            }
 
-            FocusScope.of(dialogContext).unfocus();
-          }
-
-          Future<void> selectCheckoutDate() async {
-            final days = stayDays();
-            final first = selectedBookingDate.add(const Duration(days: 1));
-            final picked = await showCustomDateSheet(
-              context: dialogContext,
-              initialDate: selectedBookingDate.add(Duration(days: days)),
-              firstDate: first,
-              lastDate: selectedBookingDate.add(
-                Duration(days: days > 1095 ? days : 1095),
-              ),
-            );
-            if (picked != null && dialogContext.mounted) {
-              updateBookingForm(
-                () => daysController.text = picked
-                    .difference(selectedBookingDate)
-                    .inDays
-                    .toString(),
+              await fillFromIdPhoto(
+                path: image.path,
+                bytes: bytes,
+                nameField: nameController,
+                idField: idController,
+                addressField: addressController,
               );
-            }
-          }
 
-          Future<void> pickTime(bool checkin) async {
-            final picked = await showCustomTimeSheet(
-              context: dialogContext,
-              initialTime: checkin ? fromTime : toTime,
-              title: checkin ? 'Check-in time' : 'Check-out time',
-            );
-            if (picked != null && dialogContext.mounted) {
+              backPhotoFocus.requestFocus();
+            }
+
+            Future<void> pickBackPhoto() async {
+              final XFile? image = await pickIdPhoto();
+
+              if (image == null) {
+                return;
+              }
+
+              final Uint8List? bytes = await readIdPhoto(image);
+              if (bytes == null || !dialogContext.mounted || saving) return;
+
               updateBookingForm(() {
-                if (checkin) {
-                  fromTime = picked;
-                } else {
-                  toTime = picked;
+                idBackPhoto = base64Encode(bytes);
+              });
+
+              await fillFromIdPhoto(
+                path: image.path,
+                bytes: bytes,
+                nameField: nameController,
+                idField: idController,
+                addressField: addressController,
+              );
+
+              nameFocus.requestFocus();
+            }
+
+            void searchCustomer() {
+              final String mobile = CustomerStore.normalizedMobile(
+                mobileController.text,
+              );
+
+              if (mobile.length < 10) {
+                nameFocus.requestFocus();
+                return;
+              }
+              if (futureMode()) {
+                rentFocus.requestFocus();
+                return;
+              }
+
+              final bool alreadyLookedUp = mobile == lastLookedUpMobile;
+              final bool photosMissing =
+                  idFrontPhoto.isEmpty || idBackPhoto.isEmpty;
+              if (alreadyLookedUp && (loadingSavedPhotos || !photosMissing)) {
+                rentFocus.requestFocus();
+                return;
+              }
+              lastLookedUpMobile = mobile;
+
+              final List<Customer> localMatches = CustomerStore.customers
+                  .where(
+                    (c) => CustomerStore.normalizedMobile(c.mobile) == mobile,
+                  )
+                  .toList();
+              final Customer? oldCustomer = CustomerStore.findByMobile(mobile);
+
+              updateBookingForm(() {
+                // Photos auto-filled for a previous number belong to that guest.
+                if (idFrontPhoto == lookupFrontPhoto) idFrontPhoto = "";
+                if (idBackPhoto == lookupBackPhoto) idBackPhoto = "";
+                lookupFrontPhoto = "";
+                lookupBackPhoto = "";
+                if (oldCustomer != null) {
+                  nameController.text = oldCustomer.guestName;
+                  idController.text = oldCustomer.idNumber;
+                  addressController.text = oldCustomer.address;
+                  // Photos already on this device show at once.
+                  if (idFrontPhoto.isEmpty &&
+                      photoBytes(oldCustomer.idFrontPhotoPath) != null) {
+                    idFrontPhoto = lookupFrontPhoto =
+                        oldCustomer.idFrontPhotoPath;
+                  }
+                  if (idBackPhoto.isEmpty &&
+                      photoBytes(oldCustomer.idBackPhotoPath) != null) {
+                    idBackPhoto = lookupBackPhoto = oldCustomer.idBackPhotoPath;
+                  }
+                }
+                loadingSavedPhotos =
+                    idFrontPhoto.isEmpty || idBackPhoto.isEmpty;
+              });
+              if (oldCustomer != null) rentFocus.requestFocus();
+
+              // Old or new on this device: always check saved records (local and
+              // cloud) for this number's details and ID photos.
+              final int generation = ++savedLookupGeneration;
+              // A first download can be slow (server cold start). Tell the user
+              // it is still coming instead of giving up and dropping the photo.
+              final Timer slowNotice = Timer(const Duration(seconds: 12), () {
+                final BuildContext? ctx = formContext;
+                if (ctx != null &&
+                    ctx.mounted &&
+                    !formClosed &&
+                    generation == savedLookupGeneration &&
+                    loadingSavedPhotos) {
+                  showAppToast(
+                    ctx,
+                    'Saved ID photo is still loading, please wait…',
+                    error: false,
+                  );
                 }
               });
-            }
-          }
-
-          void bookingError(String message) {
-            if (!dialogContext.mounted) return;
-            updateBookingForm(() => saveError = message);
-            showAppToast(dialogContext, message);
-            debugPrint('[BOOKING] Save blocked: $message');
-          }
-
-          Future<void> confirmBooking() async {
-            if (saving) return;
-            hideAppToast();
-            room.copyFrom(Room.fromJson(originalRoom));
-            updateBookingForm(() => saveError = null);
-            String mobile = mobileController.text.trim();
-
-            String guestName = nameController.text.trim();
-
-            String idNumber = idController.text.trim();
-
-            String guestAddress = addressController.text.trim();
-
-            int bookingRate = int.tryParse(rentController.text) ?? 0;
-
-            int days = int.tryParse(daysController.text) ?? 0;
-
-            int advance = int.tryParse(advanceController.text) ?? 0;
-
-            String? invalid;
-            if (CustomerStore.normalizedMobile(mobile).length != 10) {
-              invalid = 'Enter a valid 10-digit guest mobile number.';
-            } else if (guestName.isEmpty) {
-              invalid = 'Enter the guest name.';
-            } else if (idNumber.isEmpty) {
-              invalid = 'Enter the guest ID number.';
-            } else if (bookingRate <= 0) {
-              invalid = 'Enter a room rent greater than zero.';
-            } else if (days <= 0) {
-              invalid = 'Enter a valid number of days.';
-            } else if (int.tryParse(advanceController.text.trim()) == null ||
-                advance < 0) {
-              invalid = 'Enter a valid advance amount (zero or more).';
-            } else if (photoBytes(idFrontPhoto) == null ||
-                photoBytes(idBackPhoto) == null) {
-              invalid = 'Select both front and back ID photos.';
-            }
-            if (invalid != null) {
-              bookingError(invalid);
-              return;
-            }
-
-            HotelPhotoUploadDebug.stage(
-              '1 Booking/customer save triggered',
-              <String, Object?>{
-                'roomNumber': room.roomNumber,
-                'futureBooking': !isToday(selectedBookingDate),
-              },
-            );
-            HotelPhotoUploadDebug.stage(
-              '2 Front photo exists locally',
-              HotelPhotoUploadDebug.photoPresence(idFrontPhoto),
-            );
-            HotelPhotoUploadDebug.stage(
-              '3 Back photo exists locally',
-              HotelPhotoUploadDebug.photoPresence(idBackPhoto),
-            );
-
-            final List<Map<String, dynamic>> extraGuests = [];
-            final seenMobiles = {CustomerStore.normalizedMobile(mobile)};
-
-            for (final guest in extraGuestControllers) {
-              final String guestMobile =
-                  (guest["mobile"] as TextEditingController).text.trim();
-
-              final String guestName = (guest["name"] as TextEditingController)
-                  .text
-                  .trim();
-
-              final String guestIdNumber =
-                  (guest["idNumber"] as TextEditingController).text.trim();
-
-              final String guestAddress =
-                  (guest["address"] as TextEditingController).text.trim();
-
-              final String guestFrontPhoto = guest["frontPhoto"] as String;
-
-              final String guestBackPhoto = guest["backPhoto"] as String;
-
-              if ([
-                guestMobile,
-                guestName,
-                guestIdNumber,
-                guestAddress,
-                guestFrontPhoto,
-                guestBackPhoto,
-              ].every((value) => value.isEmpty)) {
-                continue;
-              }
-              if (CustomerStore.normalizedMobile(guestMobile).length != 10 ||
-                  guestName.isEmpty ||
-                  guestIdNumber.isEmpty ||
-                  photoBytes(guestFrontPhoto) == null ||
-                  photoBytes(guestBackPhoto) == null) {
-                bookingError(
-                  'Complete additional guest details and both ID photos, or remove the unused guest.',
+              unawaited(() async {
+                SavedGuestLookup found;
+                try {
+                  found = await HotelPhotoStorageService.instance
+                      .lookupSavedGuest(mobile, localMatches: localMatches)
+                      .timeout(const Duration(seconds: 40));
+                } catch (error) {
+                  debugPrint('[BOOKING] saved guest lookup failed: $error');
+                  found = SavedGuestLookup(
+                    guest: oldCustomer,
+                    failure: error.toString(),
+                  );
+                }
+                slowNotice.cancel();
+                debugPrint(
+                  '[BOOKING] lookup done mobile=$mobile gen=$generation/'
+                  '$savedLookupGeneration front=${found.front.length} '
+                  'back=${found.back.length} closed=$formClosed',
                 );
+                if (formClosed) return;
+                // A newer lookup (number changed while loading) owns the form.
+                if (generation != savedLookupGeneration) return;
+                final Customer? saved = found.guest;
+                updateLookup(() {
+                  loadingSavedPhotos = false;
+                  if (saved != null && oldCustomer == null) {
+                    if (nameController.text.trim().isEmpty) {
+                      nameController.text = saved.guestName;
+                    }
+                    if (idController.text.trim().isEmpty) {
+                      idController.text = saved.idNumber;
+                    }
+                    if (addressController.text.trim().isEmpty) {
+                      addressController.text = saved.address;
+                    }
+                  }
+                  if (idFrontPhoto.isEmpty && found.front.isNotEmpty) {
+                    idFrontPhoto = lookupFrontPhoto = found.front;
+                  }
+                  if (idBackPhoto.isEmpty && found.back.isNotEmpty) {
+                    idBackPhoto = lookupBackPhoto = found.back;
+                  }
+                });
+                final BuildContext? ctx = formContext;
+                if (ctx == null || !ctx.mounted) return;
+                if (found.failure != null &&
+                    (idFrontPhoto.isEmpty || idBackPhoto.isEmpty)) {
+                  showAppToast(
+                    ctx,
+                    'Saved ID photo could not load. Check internet and enter '
+                    'the number again, or add the photo.',
+                  );
+                } else if (saved != null) {
+                  showAppToast(
+                    ctx,
+                    'Saved guest details loaded.',
+                    error: false,
+                  );
+                }
+                if (saved != null) {
+                  if (oldCustomer == null) rentFocus.requestFocus();
+                } else {
+                  frontPhotoFocus.requestFocus();
+                }
+              }());
+            }
 
-                return;
+            void setBookingDate(DateTime date) {
+              updateBookingForm(() => selectedBookingDate = dateOnly(date));
+              if (!futureMode() &&
+                  CustomerStore.normalizedMobile(
+                        mobileController.text,
+                      ).length ==
+                      10) {
+                searchCustomer();
               }
+            }
 
-              if (!seenMobiles.add(
-                CustomerStore.normalizedMobile(guestMobile),
-              )) {
-                bookingError('Each guest must have a different mobile number.');
-                return;
-              }
-              extraGuests.add({
-                "mobile": guestMobile,
-                "name": guestName,
-                "idNumber": guestIdNumber,
-                "address": guestAddress,
-                "idFrontPhoto": guestFrontPhoto,
-                "idBackPhoto": guestBackPhoto,
+            if (futureArrived && !arrivalLookupStarted) {
+              arrivalLookupStarted = true;
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!formClosed) searchCustomer();
               });
             }
 
-            if (isToday(selectedBookingDate)) {
-              if (room.futureBooking && room.futureBookingDate != null) {
-                DateTime stayCheckoutDate = selectedToDateTime(days);
+            Future<void> selectBookingDate() async {
+              final DateTime today = dateOnly(DateTime.now());
+              final DateTime initialDate = selectedBookingDate;
 
-                DateTime futureDate = room.futureBookingDate!;
+              DateTime? pickedDate = await showCustomDateSheet(
+                context: dialogContext,
+                initialDate: initialDate,
+                // Past dates are allowed for a guest who checked in earlier.
+                firstDate: today.subtract(const Duration(days: 60)),
+                lastDate: DateTime(DateTime.now().year + 3),
+              );
 
-                if (stayCheckoutDate.isAfter(futureDate)) {
+              if (!dialogContext.mounted) return;
+              if (pickedDate != null) setBookingDate(pickedDate);
+
+              FocusScope.of(dialogContext).unfocus();
+            }
+
+            Future<void> selectCheckoutDate() async {
+              final days = stayDays();
+              final first = selectedBookingDate.add(const Duration(days: 1));
+              final picked = await showCustomDateSheet(
+                context: dialogContext,
+                initialDate: selectedBookingDate.add(Duration(days: days)),
+                firstDate: first,
+                lastDate: selectedBookingDate.add(
+                  Duration(days: days > 1095 ? days : 1095),
+                ),
+              );
+              if (picked != null && dialogContext.mounted) {
+                updateBookingForm(
+                  () => daysController.text = picked
+                      .difference(selectedBookingDate)
+                      .inDays
+                      .toString(),
+                );
+              }
+            }
+
+            Future<void> pickTime(bool checkin) async {
+              final picked = await showCustomTimeSheet(
+                context: dialogContext,
+                initialTime: checkin ? fromTime : toTime,
+                title: checkin ? 'Check-in time' : 'Check-out time',
+              );
+              if (picked != null && dialogContext.mounted) {
+                updateBookingForm(() {
+                  if (checkin) {
+                    fromTime = picked;
+                  } else {
+                    toTime = picked;
+                  }
+                });
+              }
+            }
+
+            void bookingError(String message) {
+              if (!dialogContext.mounted) return;
+              updateBookingForm(() => saveError = message);
+              showAppToast(dialogContext, message);
+              debugPrint('[BOOKING] Save blocked: $message');
+            }
+
+            Future<void> confirmBooking() async {
+              if (saving) return;
+              hideAppToast();
+              room.copyFrom(Room.fromJson(originalRoom));
+              updateBookingForm(() => saveError = null);
+              String mobile = mobileController.text.trim();
+
+              String guestName = nameController.text.trim();
+
+              String idNumber = idController.text.trim();
+
+              String guestAddress = addressController.text.trim();
+
+              int bookingRate = int.tryParse(rentController.text) ?? 0;
+
+              int days = int.tryParse(daysController.text) ?? 0;
+
+              int advance = int.tryParse(advanceController.text) ?? 0;
+              final bool future = futureMode();
+              String? invalid;
+              if (CustomerStore.normalizedMobile(mobile).length != 10) {
+                invalid = 'Enter a valid 10-digit guest mobile number.';
+              } else if (future) {
+                // Enquiry only: guest details and ID are taken on arrival.
+              } else if (guestName.isEmpty) {
+                invalid = 'Enter the guest name.';
+              } else if (idNumber.isEmpty) {
+                invalid = 'Enter the guest ID number.';
+              } else if (bookingRate <= 0) {
+                invalid = 'Enter a room rent greater than zero.';
+              } else if (days <= 0) {
+                invalid = 'Enter a valid number of days.';
+              } else if (int.tryParse(advanceController.text.trim()) == null ||
+                  advance < 0) {
+                invalid = 'Enter a valid advance amount (zero or more).';
+              } else if (future) {
+                // No ID photos for a future booking.
+              } else if (photoBytes(idFrontPhoto) == null ||
+                  photoBytes(idBackPhoto) == null) {
+                invalid = 'Select both front and back ID photos.';
+              }
+              if (invalid != null) {
+                bookingError(invalid);
+                return;
+              }
+
+              HotelPhotoUploadDebug.stage(
+                '1 Booking/customer save triggered',
+                <String, Object?>{
+                  'roomNumber': room.roomNumber,
+                  'futureBooking': futureMode(),
+                },
+              );
+              HotelPhotoUploadDebug.stage(
+                '2 Front photo exists locally',
+                HotelPhotoUploadDebug.photoPresence(idFrontPhoto),
+              );
+              HotelPhotoUploadDebug.stage(
+                '3 Back photo exists locally',
+                HotelPhotoUploadDebug.photoPresence(idBackPhoto),
+              );
+
+              final List<Map<String, dynamic>> extraGuests = [];
+              final seenMobiles = {CustomerStore.normalizedMobile(mobile)};
+
+              for (final guest
+                  in future
+                      ? const <Map<String, dynamic>>[]
+                      : extraGuestControllers) {
+                final String guestMobile =
+                    (guest["mobile"] as TextEditingController).text.trim();
+
+                final String guestName =
+                    (guest["name"] as TextEditingController).text.trim();
+
+                final String guestIdNumber =
+                    (guest["idNumber"] as TextEditingController).text.trim();
+
+                final String guestAddress =
+                    (guest["address"] as TextEditingController).text.trim();
+
+                final String guestFrontPhoto = guest["frontPhoto"] as String;
+
+                final String guestBackPhoto = guest["backPhoto"] as String;
+
+                if ([
+                  guestMobile,
+                  guestName,
+                  guestIdNumber,
+                  guestAddress,
+                  guestFrontPhoto,
+                  guestBackPhoto,
+                ].every((value) => value.isEmpty)) {
+                  continue;
+                }
+                if (CustomerStore.normalizedMobile(guestMobile).length != 10 ||
+                    guestName.isEmpty ||
+                    guestIdNumber.isEmpty ||
+                    photoBytes(guestFrontPhoto) == null ||
+                    photoBytes(guestBackPhoto) == null) {
                   bookingError(
-                    'This stay overlaps the existing future booking on ${formatDate(futureDate)}. Choose an earlier checkout.',
+                    'Complete additional guest details and both ID photos, or remove the unused guest.',
                   );
 
                   return;
                 }
+
+                if (!seenMobiles.add(
+                  CustomerStore.normalizedMobile(guestMobile),
+                )) {
+                  bookingError(
+                    'Each guest must have a different mobile number.',
+                  );
+                  return;
+                }
+                extraGuests.add({
+                  "mobile": guestMobile,
+                  "name": guestName,
+                  "idNumber": guestIdNumber,
+                  "address": guestAddress,
+                  "idFrontPhoto": guestFrontPhoto,
+                  "idBackPhoto": guestBackPhoto,
+                });
               }
 
-              room.mobile = mobile;
-              room.guestName = guestName;
-              room.idNumber = idNumber;
-              room.guestAddress = guestAddress;
-              room.bookingRate = bookingRate;
-              // Every new stay gets its own start: the moment this booking is
-              // confirmed. Never reuse a time left on the room from an
-              // earlier stay or the default 12:00 PM check-in slot.
-              final DateTime confirmedAt = DateTime.now();
-              room.bookingDate = dateOnly(confirmedAt);
-              room.bookingTime = confirmedAt;
-              room.bookingEndTime = selectedToDateTime(days);
-              room.checkoutTime = null;
-              room.days = days;
-              room.advance = advance;
-              room.paymentMode = paymentMode;
-              room.charges = [];
-              room.partPayments = [];
-              room.extraGuests = extraGuests;
+              if (!futureMode()) {
+                // The reserved guest has arrived: this stay replaces the future
+                // booking instead of overlapping it.
+                final bool reservedGuestArrived =
+                    futureArrived &&
+                    CustomerStore.normalizedMobile(mobile) ==
+                        CustomerStore.normalizedMobile(room.futureMobile);
+                if (reservedGuestArrived) {
+                  // The next future booking (if any) moves up and is checked.
+                  room.clearFutureBooking();
+                }
+                if (room.futureBooking && room.futureBookingDate != null) {
+                  DateTime stayCheckoutDate = selectedToDateTime(days);
 
-              room.status = "BOOKED";
-            } else {
-              if (room.futureBooking) {
-                bookingError('This room already has a future booking.');
+                  DateTime futureDate = room.futureBookingDate!;
 
-                return;
+                  if (stayCheckoutDate.isAfter(futureDate)) {
+                    bookingError(
+                      'This stay overlaps the existing future booking on ${formatDate(futureDate)}. Choose an earlier checkout.',
+                    );
+
+                    return;
+                  }
+                }
+
+                room.mobile = mobile;
+                room.guestName = guestName;
+                room.idNumber = idNumber;
+                room.guestAddress = guestAddress;
+                room.bookingRate = bookingRate;
+                // Every new stay gets its own start: the moment this booking is
+                // confirmed. Never reuse a time left on the room from an
+                // earlier stay or the default 12:00 PM check-in slot.
+                // A back-dated stay starts at the chosen past date and
+                // check-in time, so its bill includes those days.
+                DateTime confirmedAt = DateTime.now();
+                if (pastCheckIn()) {
+                  final DateTime past = selectedFromDateTime();
+                  if (past.isBefore(confirmedAt)) confirmedAt = past;
+                }
+                room.bookingDate = dateOnly(confirmedAt);
+                room.bookingTime = confirmedAt;
+                room.bookingEndTime = selectedToDateTime(days);
+                room.checkoutTime = null;
+                room.days = days;
+                room.advance = advance;
+                room.paymentMode = paymentMode;
+                room.charges = [];
+                room.partPayments = [];
+                room.extraGuests = extraGuests;
+
+                room.status = "BOOKED";
+              } else {
+                // A room can hold several future bookings, as long as their
+                // dates don't overlap each other or the current stay.
+                final DateTime start = selectedFromDateTime();
+                final DateTime end = selectedToDateTime(days);
+                if (room.status == 'BOOKED' &&
+                    room.bookingEndTime != null &&
+                    start.isBefore(room.bookingEndTime!)) {
+                  bookingError(
+                    'The current stay runs until ${formatDate(room.bookingEndTime!)}. Choose a later date.',
+                  );
+                  return;
+                }
+                for (final entry in room.allFutureBookings) {
+                  final DateTime? otherStart = Room.futureEntryDate(
+                    entry,
+                    'date',
+                  );
+                  if (otherStart == null) continue;
+                  final DateTime otherEnd =
+                      Room.futureEntryDate(entry, 'end') ??
+                      otherStart.add(
+                        Duration(
+                          days: Room.extraChargeInt(entry['days']) < 1
+                              ? 1
+                              : Room.extraChargeInt(entry['days']),
+                        ),
+                      );
+                  if (start.isBefore(otherEnd) && otherStart.isBefore(end)) {
+                    bookingError(
+                      'This room already has a future booking on ${formatDate(otherStart)} for these dates. Choose other dates.',
+                    );
+                    return;
+                  }
+                }
+
+                room.addFutureBooking({
+                  'mobile': mobile,
+                  'guestName': '',
+                  'idNumber': '',
+                  'address': '',
+                  'rate': bookingRate,
+                  'date': start.toIso8601String(),
+                  'end': end.toIso8601String(),
+                  'days': days,
+                  'advance': advance,
+                  'paymentMode': paymentMode,
+                  'extraGuests': <Map<String, dynamic>>[],
+                });
               }
 
-              room.futureMobile = mobile;
-              room.futureGuestName = guestName;
-              room.futureIdNumber = idNumber;
-              room.futureGuestAddress = guestAddress;
-              room.futureBookingRate = bookingRate;
-              room.futureBookingDate = selectedFromDateTime();
-              room.futureBookingEnd = selectedToDateTime(days);
-              room.futureDays = days;
-              room.futureAdvance = advance;
-              room.futurePaymentMode = paymentMode;
-              room.futureExtraGuests = extraGuests;
+              updateBookingForm(() {
+                saving = true;
+                saveStage = 'Saving guest ID photos…';
+              });
+              FocusScope.of(dialogContext).unfocus();
+              try {
+                if (!future) {
+                  await CustomerStore.saveCustomer(
+                    Customer(
+                      mobile: mobile,
+                      guestName: guestName,
+                      address: guestAddress,
+                      idType: "Aadhaar / Other ID",
+                      idNumber: idNumber,
+                      idFrontPhotoPath: idFrontPhoto,
+                      idBackPhotoPath: idBackPhoto,
+                    ),
+                  );
+                }
 
-              room.futureBooking = true;
+                for (final guest in extraGuests) {
+                  final String extraMobile = guest["mobile"] as String;
+
+                  await CustomerStore.saveCustomer(
+                    Customer(
+                      mobile: extraMobile,
+                      guestName: guest["name"] as String,
+                      address: guest["address"] as String? ?? "",
+                      idType: "Aadhaar / Other ID",
+                      idNumber: guest["idNumber"] as String,
+                      idFrontPhotoPath: guest["idFrontPhoto"] as String,
+                      idBackPhotoPath: guest["idBackPhoto"] as String,
+                    ),
+                  );
+                }
+                await prepareGuests?.call();
+                if (!dialogContext.mounted) return;
+                updateBookingForm(() => saveStage = 'Saving booking…');
+                if (saveBooking != null) {
+                  await saveBooking(room);
+                } else {
+                  sourceRoom.copyFrom(room);
+                }
+                if (dialogContext.mounted) {
+                  Navigator.pop(dialogContext, true);
+                }
+              } catch (error) {
+                if (dialogContext.mounted) {
+                  bookingError(
+                    friendlySaveError(
+                      error,
+                      error is StateError
+                          ? error.message.toString()
+                          : 'Could not save booking. Check your connection and retry.',
+                    ),
+                  );
+                  debugPrint('[BOOKING] Save failed: $error');
+                }
+              } finally {
+                if (dialogContext.mounted) {
+                  updateBookingForm(() => saving = false);
+                }
+              }
             }
 
-            updateBookingForm(() {
-              saving = true;
-              saveStage = 'Saving guest ID photos…';
-            });
-            FocusScope.of(dialogContext).unfocus();
-            try {
-              await CustomerStore.saveCustomer(
-                Customer(
-                  mobile: mobile,
-                  guestName: guestName,
-                  address: guestAddress,
-                  idType: "Aadhaar / Other ID",
-                  idNumber: idNumber,
-                  idFrontPhotoPath: idFrontPhoto,
-                  idBackPhotoPath: idBackPhoto,
+            Widget photoButton({
+              required String title,
+              required String photoData,
+              required FocusNode focusNode,
+              required Future<void> Function() onPressed,
+              bool loading = false,
+            }) {
+              Uint8List? bytes = photoBytes(photoData);
+
+              return Expanded(
+                child: Focus(
+                  focusNode: focusNode,
+                  onKeyEvent: (FocusNode node, KeyEvent event) {
+                    if (event is KeyDownEvent &&
+                        event.logicalKey == LogicalKeyboardKey.enter) {
+                      onPressed();
+
+                      return KeyEventResult.handled;
+                    }
+
+                    return KeyEventResult.ignored;
+                  },
+                  child: CustomButton.outline(
+                    onPressed: onPressed,
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.all(6),
+                    ),
+                    child: SizedBox(
+                      height: 110,
+                      width: double.infinity,
+                      child: bytes == null && loading
+                          ? const ShimmerBox(
+                              child: Center(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.badge_outlined,
+                                      size: 26,
+                                      color: CustomColors.muted,
+                                    ),
+                                    SizedBox(height: 6),
+                                    Text(
+                                      'Loading saved photo…',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: CustomColors.muted,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            )
+                          : bytes == null
+                          ? Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                const Icon(
+                                  Icons.add_a_photo_outlined,
+                                  size: 26,
+                                ),
+                                const SizedBox(height: 5),
+                                Text(title, textAlign: TextAlign.center),
+                                const SizedBox(height: 3),
+                                const Text(
+                                  "Camera or gallery",
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    color: CustomColors.muted,
+                                  ),
+                                ),
+                              ],
+                            )
+                          : Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: Image.memory(bytes, fit: BoxFit.cover),
+                                ),
+                                Align(
+                                  alignment: Alignment.bottomCenter,
+                                  child: Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.all(4),
+                                    color: CustomColors.text.withValues(
+                                      alpha: .6,
+                                    ),
+                                    child: Text(
+                                      title,
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(
+                                        color: CustomColors.surface,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                    ),
+                  ),
                 ),
               );
-
-              for (final guest in extraGuests) {
-                final String extraMobile = guest["mobile"] as String;
-
-                await CustomerStore.saveCustomer(
-                  Customer(
-                    mobile: extraMobile,
-                    guestName: guest["name"] as String,
-                    address: guest["address"] as String? ?? "",
-                    idType: "Aadhaar / Other ID",
-                    idNumber: guest["idNumber"] as String,
-                    idFrontPhotoPath: guest["idFrontPhoto"] as String,
-                    idBackPhotoPath: guest["idBackPhoto"] as String,
-                  ),
-                );
-              }
-              await prepareGuests?.call();
-              if (!dialogContext.mounted) return;
-              updateBookingForm(() => saveStage = 'Saving booking…');
-              if (saveBooking != null) {
-                await saveBooking(room);
-              } else {
-                sourceRoom.copyFrom(room);
-              }
-              if (dialogContext.mounted) {
-                Navigator.pop(dialogContext, true);
-              }
-            } catch (error) {
-              if (dialogContext.mounted) {
-                bookingError(
-                  friendlySaveError(
-                    error,
-                    error is StateError
-                        ? error.message.toString()
-                        : 'Could not save booking. Check your connection and retry.',
-                  ),
-                );
-                debugPrint('[BOOKING] Save failed: $error');
-              }
-            } finally {
-              if (dialogContext.mounted) {
-                updateBookingForm(() => saving = false);
-              }
             }
-          }
 
-          Widget photoButton({
-            required String title,
-            required String photoData,
-            required FocusNode focusNode,
-            required Future<void> Function() onPressed,
-          }) {
-            Uint8List? bytes = photoBytes(photoData);
-
-            return Expanded(
-              child: Focus(
-                focusNode: focusNode,
-                onKeyEvent: (FocusNode node, KeyEvent event) {
-                  if (event is KeyDownEvent &&
-                      event.logicalKey == LogicalKeyboardKey.enter) {
-                    onPressed();
-
-                    return KeyEventResult.handled;
-                  }
-
-                  return KeyEventResult.ignored;
-                },
-                child: CustomButton.outline(
-                  onPressed: onPressed,
-                  style: OutlinedButton.styleFrom(
-                    padding: const EdgeInsets.all(6),
-                  ),
+            return PopScope(
+              canPop: !saving,
+              child: CustomDialog(
+                canClose: !saving,
+                notice: saveError == null
+                    ? null
+                    : Text(
+                        saveError!,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          color: CustomColors.error,
+                        ),
+                      ),
+                icon: const CustomIconBadge(Icons.add_home_outlined),
+                title: CustomSheetTitle(
+                  "Book room ${room.roomNumber}",
+                  subtitle: isToday(selectedBookingDate)
+                      ? 'Check-in today · ${room.roomType}'
+                      : pastCheckIn()
+                      ? 'Checked in on ${formatDate(selectedBookingDate)} · ${room.roomType}'
+                      : 'Future booking · ${formatDate(selectedBookingDate)}',
+                ),
+                content: AbsorbPointer(
+                  absorbing: saving,
                   child: SizedBox(
-                    height: 110,
-                    width: double.infinity,
-                    child: bytes == null
-                        ? Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              const Icon(Icons.add_a_photo_outlined, size: 26),
-                              const SizedBox(height: 5),
-                              Text(title, textAlign: TextAlign.center),
-                              const SizedBox(height: 3),
-                              const Text(
-                                "Camera or gallery",
+                    width: 520,
+                    child: SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const CustomSectionTitle(
+                            'Guest details',
+                            padding: EdgeInsets.fromLTRB(2, 0, 2, 12),
+                          ),
+                          CustomTextField(
+                            controller: mobileController,
+                            focusNode: mobileFocus,
+                            autofocus: true,
+                            keyboardType: TextInputType.phone,
+                            textInputAction: TextInputAction.next,
+                            decoration: InputDecoration(
+                              labelText: futureMode()
+                                  ? "Mobile Number * (enquiry)"
+                                  : "Mobile Number *",
+                              prefixIcon: const Icon(Icons.phone_rounded),
+                            ),
+                            onChanged: (value) {
+                              if (CustomerStore.normalizedMobile(
+                                    value,
+                                  ).length >=
+                                  10) {
+                                searchCustomer();
+                              }
+                            },
+                            onSubmitted: (value) {
+                              searchCustomer();
+                            },
+                          ),
+
+                          if (futureMode())
+                            const Padding(
+                              padding: EdgeInsets.fromLTRB(2, 0, 2, 16),
+                              child: Text(
+                                'Future booking needs only the mobile number. '
+                                'Guest details and ID are taken when the guest '
+                                'arrives and the room is booked for that day.',
                                 style: TextStyle(
-                                  fontSize: 10,
+                                  fontSize: 12,
                                   color: CustomColors.muted,
                                 ),
                               ),
-                            ],
-                          )
-                        : Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(8),
-                                child: Image.memory(bytes, fit: BoxFit.cover),
-                              ),
-                              Align(
-                                alignment: Alignment.bottomCenter,
-                                child: Container(
-                                  width: double.infinity,
-                                  padding: const EdgeInsets.all(4),
-                                  color: CustomColors.text.withValues(
-                                    alpha: .6,
-                                  ),
-                                  child: Text(
-                                    title,
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(
-                                      color: CustomColors.surface,
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
+                            ),
+                          if (!futureMode()) ...[
+                            Row(
+                              children: [
+                                photoButton(
+                                  title: "ID front photo",
+                                  photoData: idFrontPhoto,
+                                  focusNode: frontPhotoFocus,
+                                  onPressed: pickFrontPhoto,
+                                  loading: loadingSavedPhotos,
                                 ),
+                                const SizedBox(width: 10),
+                                photoButton(
+                                  title: "ID back photo",
+                                  photoData: idBackPhoto,
+                                  focusNode: backPhotoFocus,
+                                  onPressed: pickBackPhoto,
+                                  loading: loadingSavedPhotos,
+                                ),
+                              ],
+                            ),
+
+                            const SizedBox(height: 16),
+
+                            CustomTextField(
+                              controller: nameController,
+                              focusNode: nameFocus,
+                              textInputAction: TextInputAction.next,
+                              decoration: const InputDecoration(
+                                labelText: "Guest Name *",
+                                prefixIcon: Icon(Icons.person_rounded),
                               ),
-                            ],
-                          ),
-                  ),
-                ),
-              ),
-            );
-          }
-
-          return PopScope(
-            canPop: !saving,
-            child: CustomDialog(
-              canClose: !saving,
-              notice: saveError == null
-                  ? null
-                  : Text(
-                      saveError!,
-                      style: const TextStyle(
-                        fontSize: 13,
-                        color: CustomColors.error,
-                      ),
-                    ),
-              icon: const CustomIconBadge(Icons.add_home_outlined),
-              title: CustomSheetTitle(
-                "Book room ${room.roomNumber}",
-                subtitle: isToday(selectedBookingDate)
-                    ? 'Check-in today · ${room.roomType}'
-                    : 'Future booking · ${formatDate(selectedBookingDate)}',
-              ),
-              content: AbsorbPointer(
-                absorbing: saving,
-                child: SizedBox(
-                  width: 520,
-                  child: SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const CustomSectionTitle(
-                          'Guest details',
-                          padding: EdgeInsets.fromLTRB(2, 0, 2, 12),
-                        ),
-                        CustomTextField(
-                          controller: mobileController,
-                          focusNode: mobileFocus,
-                          autofocus: true,
-                          keyboardType: TextInputType.phone,
-                          textInputAction: TextInputAction.next,
-                          decoration: const InputDecoration(
-                            labelText: "Mobile Number *",
-                            prefixIcon: Icon(Icons.phone_rounded),
-                          ),
-                          onChanged: (value) {
-                            if (CustomerStore.normalizedMobile(value).length >=
-                                10) {
-                              searchCustomer();
-                            }
-                          },
-                          onSubmitted: (value) {
-                            searchCustomer();
-                          },
-                        ),
-
-                        Row(
-                          children: [
-                            photoButton(
-                              title: "ID front photo",
-                              photoData: idFrontPhoto,
-                              focusNode: frontPhotoFocus,
-                              onPressed: pickFrontPhoto,
+                              onSubmitted: (value) {
+                                idFocus.requestFocus();
+                              },
                             ),
-                            const SizedBox(width: 10),
-                            photoButton(
-                              title: "ID back photo",
-                              photoData: idBackPhoto,
-                              focusNode: backPhotoFocus,
-                              onPressed: pickBackPhoto,
+
+                            CustomTextField(
+                              controller: idController,
+                              focusNode: idFocus,
+                              textInputAction: TextInputAction.next,
+                              decoration: const InputDecoration(
+                                labelText: "Aadhaar / Other ID Number *",
+                                prefixIcon: Icon(Icons.badge_rounded),
+                              ),
+                              onSubmitted: (value) {
+                                addressFocus.requestFocus();
+                              },
                             ),
-                          ],
-                        ),
 
-                        const SizedBox(height: 16),
+                            CustomTextField(
+                              controller: addressController,
+                              focusNode: addressFocus,
+                              minLines: 2,
+                              maxLines: 3,
+                              textInputAction: TextInputAction.next,
+                              decoration: const InputDecoration(
+                                labelText: "Address",
+                                prefixIcon: Icon(Icons.home_outlined),
+                              ),
+                              onSubmitted: (value) {
+                                rentFocus.requestFocus();
+                              },
+                            ),
 
-                        CustomTextField(
-                          controller: nameController,
-                          focusNode: nameFocus,
-                          textInputAction: TextInputAction.next,
-                          decoration: const InputDecoration(
-                            labelText: "Guest Name *",
-                            prefixIcon: Icon(Icons.person_rounded),
-                          ),
-                          onSubmitted: (value) {
-                            idFocus.requestFocus();
-                          },
-                        ),
+                            const SizedBox(height: 16),
 
-                        CustomTextField(
-                          controller: idController,
-                          focusNode: idFocus,
-                          textInputAction: TextInputAction.next,
-                          decoration: const InputDecoration(
-                            labelText: "Aadhaar / Other ID Number *",
-                            prefixIcon: Icon(Icons.badge_rounded),
-                          ),
-                          onSubmitted: (value) {
-                            addressFocus.requestFocus();
-                          },
-                        ),
+                            ...extraGuestControllers.asMap().entries.map((
+                              entry,
+                            ) {
+                              final index = entry.key;
+                              final guest = entry.value;
 
-                        CustomTextField(
-                          controller: addressController,
-                          focusNode: addressFocus,
-                          minLines: 2,
-                          maxLines: 3,
-                          textInputAction: TextInputAction.next,
-                          decoration: const InputDecoration(
-                            labelText: "Address",
-                            prefixIcon: Icon(Icons.home_outlined),
-                          ),
-                          onSubmitted: (value) {
-                            rentFocus.requestFocus();
-                          },
-                        ),
-
-                        const SizedBox(height: 16),
-
-                        ...extraGuestControllers.asMap().entries.map((entry) {
-                          final index = entry.key;
-                          final guest = entry.value;
-
-                          Future<void> searchExtraCustomer() async {
-                            final mobile = CustomerStore.normalizedMobile(
-                              (guest["mobile"] as TextEditingController).text,
-                            );
-
-                            if (mobile.length < 10) {
-                              (guest["nameFocus"] as FocusNode).requestFocus();
-                              return;
-                            }
-
-                            final String last =
-                                guest["lookedUp"] as String? ?? "";
-                            final bool alreadyLookedUp = last == mobile;
-                            guest["lookedUp"] = mobile;
-
-                            final oldCustomer = CustomerStore.findByMobile(
-                              mobile,
-                            );
-
-                            if (oldCustomer != null) {
-                              await HotelPhotoStorageService.instance
-                                  .hydrateGuestPhotos(oldCustomer);
-                              if (!dialogContext.mounted) return;
-                              updateBookingForm(() {
-                                (guest["name"] as TextEditingController).text =
-                                    oldCustomer.guestName;
-
-                                (guest["idNumber"] as TextEditingController)
-                                        .text =
-                                    oldCustomer.idNumber;
-
-                                (guest["address"] as TextEditingController)
-                                        .text =
-                                    oldCustomer.address;
-
-                                if ((guest["frontPhoto"] as String).isEmpty) {
-                                  guest["frontPhoto"] =
-                                      oldCustomer.idFrontPhotoPath;
-                                }
-
-                                if ((guest["backPhoto"] as String).isEmpty) {
-                                  guest["backPhoto"] =
-                                      oldCustomer.idBackPhotoPath;
-                                }
-                              });
-
-                              if (!alreadyLookedUp) {
-                                showAppToast(
-                                  dialogContext,
-                                  'Saved guest details loaded.',
-                                  error: false,
+                              Future<void> searchExtraCustomer() async {
+                                final TextEditingController mobileField =
+                                    guest["mobile"] as TextEditingController;
+                                final mobile = CustomerStore.normalizedMobile(
+                                  mobileField.text,
                                 );
+
+                                if (mobile.length < 10) {
+                                  (guest["nameFocus"] as FocusNode)
+                                      .requestFocus();
+                                  return;
+                                }
+
+                                final String last =
+                                    guest["lookedUp"] as String? ?? "";
+                                final bool photosMissing =
+                                    (guest["frontPhoto"] as String).isEmpty ||
+                                    (guest["backPhoto"] as String).isEmpty;
+                                if (last == mobile &&
+                                    (guest["loadingPhotos"] == true ||
+                                        !photosMissing)) {
+                                  (guest["idFocus"] as FocusNode)
+                                      .requestFocus();
+                                  return;
+                                }
+                                guest["lookedUp"] = mobile;
+
+                                final List<Customer> localMatches =
+                                    CustomerStore.customers
+                                        .where(
+                                          (c) =>
+                                              CustomerStore.normalizedMobile(
+                                                c.mobile,
+                                              ) ==
+                                              mobile,
+                                        )
+                                        .toList();
+                                updateBookingForm(() {
+                                  // Photos auto-filled for a previous number.
+                                  if (guest["frontPhoto"] ==
+                                      (guest["lookupFront"] ?? "")) {
+                                    guest["frontPhoto"] = "";
+                                  }
+                                  if (guest["backPhoto"] ==
+                                      (guest["lookupBack"] ?? "")) {
+                                    guest["backPhoto"] = "";
+                                  }
+                                  guest["lookupFront"] = "";
+                                  guest["lookupBack"] = "";
+                                  guest["loadingPhotos"] = true;
+                                });
+
+                                final int generation =
+                                    ((guest["lookupGeneration"] as int?) ?? 0) +
+                                    1;
+                                guest["lookupGeneration"] = generation;
+                                SavedGuestLookup found;
+                                try {
+                                  found = await HotelPhotoStorageService
+                                      .instance
+                                      .lookupSavedGuest(
+                                        mobile,
+                                        localMatches: localMatches,
+                                      )
+                                      .timeout(const Duration(seconds: 40));
+                                } catch (error) {
+                                  debugPrint(
+                                    '[BOOKING] extra guest lookup failed: $error',
+                                  );
+                                  found = SavedGuestLookup(
+                                    guest: localMatches.isEmpty
+                                        ? null
+                                        : localMatches.first,
+                                    failure: error.toString(),
+                                  );
+                                }
+                                if (formClosed) return;
+                                if (guest["lookupGeneration"] != generation) {
+                                  return;
+                                }
+                                final Customer? saved = found.guest;
+                                updateLookup(() {
+                                  guest["loadingPhotos"] = false;
+                                  if (saved != null) {
+                                    (guest["name"] as TextEditingController)
+                                            .text =
+                                        saved.guestName;
+                                    (guest["idNumber"] as TextEditingController)
+                                            .text =
+                                        saved.idNumber;
+                                    (guest["address"] as TextEditingController)
+                                            .text =
+                                        saved.address;
+                                  }
+                                  if ((guest["frontPhoto"] as String).isEmpty &&
+                                      found.front.isNotEmpty) {
+                                    guest["frontPhoto"] = found.front;
+                                    guest["lookupFront"] = found.front;
+                                  }
+                                  if ((guest["backPhoto"] as String).isEmpty &&
+                                      found.back.isNotEmpty) {
+                                    guest["backPhoto"] = found.back;
+                                    guest["lookupBack"] = found.back;
+                                  }
+                                });
+
+                                final BuildContext? ctx = formContext;
+                                if (ctx == null || !ctx.mounted) return;
+                                if (found.failure != null &&
+                                    ((guest["frontPhoto"] as String).isEmpty ||
+                                        (guest["backPhoto"] as String)
+                                            .isEmpty)) {
+                                  showAppToast(
+                                    ctx,
+                                    'Saved ID photo could not load. Check internet '
+                                    'and enter the number again, or add the photo.',
+                                  );
+                                } else if (saved != null) {
+                                  showAppToast(
+                                    ctx,
+                                    'Saved guest details loaded.',
+                                    error: false,
+                                  );
+                                }
+                                if (saved != null) {
+                                  (guest["idFocus"] as FocusNode)
+                                      .requestFocus();
+                                } else {
+                                  (guest["nameFocus"] as FocusNode)
+                                      .requestFocus();
+                                }
                               }
 
-                              (guest["idFocus"] as FocusNode).requestFocus();
-                            } else if (!alreadyLookedUp) {
-                              (guest["nameFocus"] as FocusNode).requestFocus();
-                            }
-                          }
+                              Future<void> pickExtraFrontPhoto() async {
+                                final XFile? image = await pickIdPhoto();
 
-                          Future<void> pickExtraFrontPhoto() async {
-                            final XFile? image = await pickIdPhoto();
+                                if (image == null) {
+                                  return;
+                                }
 
-                            if (image == null) {
-                              return;
-                            }
+                                final Uint8List? bytes = await readIdPhoto(
+                                  image,
+                                );
+                                if (bytes == null ||
+                                    !dialogContext.mounted ||
+                                    saving) {
+                                  return;
+                                }
 
-                            final Uint8List? bytes = await readIdPhoto(image);
-                            if (bytes == null ||
-                                !dialogContext.mounted ||
-                                saving) {
-                              return;
-                            }
+                                updateBookingForm(() {
+                                  guest["frontPhoto"] = base64Encode(bytes);
+                                });
 
-                            updateBookingForm(() {
-                              guest["frontPhoto"] = base64Encode(bytes);
-                            });
+                                await fillFromIdPhoto(
+                                  path: image.path,
+                                  bytes: bytes,
+                                  nameField:
+                                      guest["name"] as TextEditingController,
+                                  idField:
+                                      guest["idNumber"]
+                                          as TextEditingController,
+                                  addressField:
+                                      guest["address"] as TextEditingController,
+                                );
 
-                            await fillFromIdPhoto(
-                              path: image.path,
-                              bytes: bytes,
-                              nameField: guest["name"] as TextEditingController,
-                              idField:
-                                  guest["idNumber"] as TextEditingController,
-                              addressField:
-                                  guest["address"] as TextEditingController,
-                            );
+                                (guest["backFocus"] as FocusNode)
+                                    .requestFocus();
+                              }
 
-                            (guest["backFocus"] as FocusNode).requestFocus();
-                          }
+                              Future<void> pickExtraBackPhoto() async {
+                                final XFile? image = await pickIdPhoto();
 
-                          Future<void> pickExtraBackPhoto() async {
-                            final XFile? image = await pickIdPhoto();
+                                if (image == null) {
+                                  return;
+                                }
 
-                            if (image == null) {
-                              return;
-                            }
+                                final Uint8List? bytes = await readIdPhoto(
+                                  image,
+                                );
+                                if (bytes == null ||
+                                    !dialogContext.mounted ||
+                                    saving) {
+                                  return;
+                                }
 
-                            final Uint8List? bytes = await readIdPhoto(image);
-                            if (bytes == null ||
-                                !dialogContext.mounted ||
-                                saving) {
-                              return;
-                            }
+                                updateBookingForm(() {
+                                  guest["backPhoto"] = base64Encode(bytes);
+                                });
 
-                            updateBookingForm(() {
-                              guest["backPhoto"] = base64Encode(bytes);
-                            });
+                                await fillFromIdPhoto(
+                                  path: image.path,
+                                  bytes: bytes,
+                                  nameField:
+                                      guest["name"] as TextEditingController,
+                                  idField:
+                                      guest["idNumber"]
+                                          as TextEditingController,
+                                  addressField:
+                                      guest["address"] as TextEditingController,
+                                );
 
-                            await fillFromIdPhoto(
-                              path: image.path,
-                              bytes: bytes,
-                              nameField: guest["name"] as TextEditingController,
-                              idField:
-                                  guest["idNumber"] as TextEditingController,
-                              addressField:
-                                  guest["address"] as TextEditingController,
-                            );
+                                if (index < extraGuestControllers.length - 1) {
+                                  final nextGuest =
+                                      extraGuestControllers[index + 1];
 
-                            if (index < extraGuestControllers.length - 1) {
-                              final nextGuest =
-                                  extraGuestControllers[index + 1];
+                                  (nextGuest["mobileFocus"] as FocusNode)
+                                      .requestFocus();
+                                } else {
+                                  rentFocus.requestFocus();
+                                }
+                              }
 
-                              (nextGuest["mobileFocus"] as FocusNode)
-                                  .requestFocus();
-                            } else {
-                              rentFocus.requestFocus();
-                            }
-                          }
-
-                          return Padding(
-                            padding: const EdgeInsets.only(bottom: 12),
-                            child: CustomSurface(
-                              padding: const EdgeInsets.fromLTRB(14, 6, 14, 4),
-                              child: Column(
-                                children: [
-                                  Row(
+                              return Padding(
+                                padding: const EdgeInsets.only(bottom: 12),
+                                child: CustomSurface(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    14,
+                                    6,
+                                    14,
+                                    4,
+                                  ),
+                                  child: Column(
                                     children: [
-                                      Expanded(
-                                        child: Text(
-                                          "Guest ${index + 2}",
-                                          style: const TextStyle(
-                                            fontSize: 15,
-                                            fontWeight: FontWeight.w600,
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: Text(
+                                              "Guest ${index + 2}",
+                                              style: const TextStyle(
+                                                fontSize: 15,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                          IconButton(
+                                            tooltip: "Remove guest",
+                                            color: CustomColors.error,
+                                            onPressed: () {
+                                              updateBookingForm(() {
+                                                extraGuestControllers.removeAt(
+                                                  index,
+                                                );
+                                              });
+                                            },
+                                            icon: const Icon(
+                                              Icons.delete_outline_rounded,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      CustomTextField(
+                                        controller: guest["mobile"],
+                                        focusNode: guest["mobileFocus"],
+                                        keyboardType: TextInputType.phone,
+                                        textInputAction: TextInputAction.next,
+                                        decoration: const InputDecoration(
+                                          labelText: "Mobile Number",
+                                          prefixIcon: Icon(Icons.phone_rounded),
+                                        ),
+                                        onChanged: (value) {
+                                          if (CustomerStore.normalizedMobile(
+                                                value,
+                                              ).length >=
+                                              10) {
+                                            searchExtraCustomer();
+                                          }
+                                        },
+                                        onSubmitted: (value) {
+                                          searchExtraCustomer();
+                                        },
+                                      ),
+                                      Row(
+                                        children: [
+                                          photoButton(
+                                            title: "ID front photo",
+                                            photoData:
+                                                guest["frontPhoto"] as String,
+                                            focusNode:
+                                                guest["frontFocus"]
+                                                    as FocusNode,
+                                            onPressed: pickExtraFrontPhoto,
+                                            loading:
+                                                guest["loadingPhotos"] == true,
+                                          ),
+                                          const SizedBox(width: 10),
+                                          photoButton(
+                                            title: "ID back photo",
+                                            photoData:
+                                                guest["backPhoto"] as String,
+                                            focusNode:
+                                                guest["backFocus"] as FocusNode,
+                                            onPressed: pickExtraBackPhoto,
+                                            loading:
+                                                guest["loadingPhotos"] == true,
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 16),
+                                      CustomTextField(
+                                        controller: guest["name"],
+                                        focusNode: guest["nameFocus"],
+                                        textInputAction: TextInputAction.next,
+                                        decoration: const InputDecoration(
+                                          labelText: "Guest Name",
+                                          prefixIcon: Icon(
+                                            Icons.person_rounded,
                                           ),
                                         ),
-                                      ),
-                                      IconButton(
-                                        tooltip: "Remove guest",
-                                        color: CustomColors.error,
-                                        onPressed: () {
-                                          updateBookingForm(() {
-                                            extraGuestControllers.removeAt(
-                                              index,
-                                            );
-                                          });
+                                        onSubmitted: (value) {
+                                          (guest["idFocus"] as FocusNode)
+                                              .requestFocus();
                                         },
-                                        icon: const Icon(
-                                          Icons.delete_outline_rounded,
+                                      ),
+                                      CustomTextField(
+                                        controller: guest["idNumber"],
+                                        focusNode: guest["idFocus"],
+                                        textInputAction: TextInputAction.next,
+                                        decoration: const InputDecoration(
+                                          labelText:
+                                              "Aadhaar / Other ID Number",
+                                          prefixIcon: Icon(Icons.badge_rounded),
                                         ),
+                                        onSubmitted: (value) {
+                                          (guest["addressFocus"] as FocusNode)
+                                              .requestFocus();
+                                        },
                                       ),
+                                      CustomTextField(
+                                        controller: guest["address"],
+                                        focusNode: guest["addressFocus"],
+                                        minLines: 2,
+                                        maxLines: 3,
+                                        textInputAction: TextInputAction.next,
+                                        decoration: const InputDecoration(
+                                          labelText: "Address",
+                                          prefixIcon: Icon(Icons.home_outlined),
+                                        ),
+                                        onSubmitted: (value) {
+                                          (guest["frontFocus"] as FocusNode)
+                                              .requestFocus();
+                                        },
+                                      ),
+                                      const SizedBox(height: 10),
                                     ],
-                                  ),
-                                  CustomTextField(
-                                    controller: guest["mobile"],
-                                    focusNode: guest["mobileFocus"],
-                                    keyboardType: TextInputType.phone,
-                                    textInputAction: TextInputAction.next,
-                                    decoration: const InputDecoration(
-                                      labelText: "Mobile Number",
-                                      prefixIcon: Icon(Icons.phone_rounded),
-                                    ),
-                                    onChanged: (value) {
-                                      if (CustomerStore.normalizedMobile(
-                                            value,
-                                          ).length >=
-                                          10) {
-                                        searchExtraCustomer();
-                                      }
-                                    },
-                                    onSubmitted: (value) {
-                                      searchExtraCustomer();
-                                    },
-                                  ),
-                                  Row(
-                                    children: [
-                                      photoButton(
-                                        title: "ID front photo",
-                                        photoData:
-                                            guest["frontPhoto"] as String,
-                                        focusNode:
-                                            guest["frontFocus"] as FocusNode,
-                                        onPressed: pickExtraFrontPhoto,
-                                      ),
-                                      const SizedBox(width: 10),
-                                      photoButton(
-                                        title: "ID back photo",
-                                        photoData: guest["backPhoto"] as String,
-                                        focusNode:
-                                            guest["backFocus"] as FocusNode,
-                                        onPressed: pickExtraBackPhoto,
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 16),
-                                  CustomTextField(
-                                    controller: guest["name"],
-                                    focusNode: guest["nameFocus"],
-                                    textInputAction: TextInputAction.next,
-                                    decoration: const InputDecoration(
-                                      labelText: "Guest Name",
-                                      prefixIcon: Icon(Icons.person_rounded),
-                                    ),
-                                    onSubmitted: (value) {
-                                      (guest["idFocus"] as FocusNode)
-                                          .requestFocus();
-                                    },
-                                  ),
-                                  CustomTextField(
-                                    controller: guest["idNumber"],
-                                    focusNode: guest["idFocus"],
-                                    textInputAction: TextInputAction.next,
-                                    decoration: const InputDecoration(
-                                      labelText: "Aadhaar / Other ID Number",
-                                      prefixIcon: Icon(Icons.badge_rounded),
-                                    ),
-                                    onSubmitted: (value) {
-                                      (guest["addressFocus"] as FocusNode)
-                                          .requestFocus();
-                                    },
-                                  ),
-                                  CustomTextField(
-                                    controller: guest["address"],
-                                    focusNode: guest["addressFocus"],
-                                    minLines: 2,
-                                    maxLines: 3,
-                                    textInputAction: TextInputAction.next,
-                                    decoration: const InputDecoration(
-                                      labelText: "Address",
-                                      prefixIcon: Icon(Icons.home_outlined),
-                                    ),
-                                    onSubmitted: (value) {
-                                      (guest["frontFocus"] as FocusNode)
-                                          .requestFocus();
-                                    },
-                                  ),
-                                  const SizedBox(height: 10),
-                                ],
-                              ),
-                            ),
-                          );
-                        }),
-
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: CustomButton.outlineIcon(
-                            onPressed: () {
-                              final mobileFocus = FocusNode();
-                              final nameFocus = FocusNode();
-                              final idFocus = FocusNode();
-                              final addressFocus = FocusNode();
-                              final frontFocus = FocusNode();
-                              final backFocus = FocusNode();
-
-                              updateBookingForm(() {
-                                extraGuestControllers.add({
-                                  "mobile": TextEditingController(),
-                                  "name": TextEditingController(),
-                                  "idNumber": TextEditingController(),
-                                  "address": TextEditingController(),
-                                  "mobileFocus": mobileFocus,
-                                  "nameFocus": nameFocus,
-                                  "idFocus": idFocus,
-                                  "addressFocus": addressFocus,
-                                  "frontFocus": frontFocus,
-                                  "backFocus": backFocus,
-                                  "frontPhoto": "",
-                                  "backPhoto": "",
-                                });
-                              });
-
-                              Future.delayed(
-                                const Duration(milliseconds: 100),
-                                () {
-                                  mobileFocus.requestFocus();
-                                },
-                              );
-                            },
-                            icon: const Icon(
-                              Icons.person_add_rounded,
-                              size: 18,
-                            ),
-                            label: const Text("Add guest"),
-                          ),
-                        ),
-
-                        const CustomSectionTitle('Rent & payment'),
-
-                        CustomTextField(
-                          controller: rentController,
-                          focusNode: rentFocus,
-                          keyboardType: TextInputType.number,
-                          textInputAction: TextInputAction.next,
-                          decoration: const InputDecoration(
-                            labelText: "Room Rent Per Day *",
-                            prefixIcon: Icon(Icons.currency_rupee_rounded),
-                          ),
-                          onSubmitted: (value) {
-                            daysFocus.requestFocus();
-                          },
-                        ),
-
-                        CustomTextField(
-                          controller: daysController,
-                          onChanged: (_) => updateBookingForm(() {}),
-                          focusNode: daysFocus,
-                          keyboardType: TextInputType.number,
-                          textInputAction: TextInputAction.next,
-                          decoration: const InputDecoration(
-                            labelText: "Number of Days *",
-                            prefixIcon: Icon(Icons.nights_stay_rounded),
-                          ),
-                          onSubmitted: (value) {
-                            advanceFocus.requestFocus();
-                          },
-                        ),
-
-                        CustomTextField(
-                          controller: advanceController,
-                          focusNode: advanceFocus,
-                          keyboardType: TextInputType.number,
-                          textInputAction: TextInputAction.next,
-                          decoration: const InputDecoration(
-                            labelText: "Advance Payment",
-                            prefixIcon: Icon(Icons.payments_rounded),
-                          ),
-                          onSubmitted: (value) {
-                            paymentFocus.requestFocus();
-                          },
-                        ),
-
-                        const SizedBox(height: 15),
-
-                        CustomDropdown<String>(
-                          focusNode: paymentFocus,
-                          initialValue: paymentMode,
-                          decoration: const InputDecoration(
-                            labelText: "Payment Mode",
-                            prefixIcon: Icon(Icons.payment_rounded),
-                            border: OutlineInputBorder(),
-                          ),
-                          items: const [
-                            DropdownMenuItem(
-                              value: "Cash",
-                              child: Text("Cash"),
-                            ),
-                            DropdownMenuItem(value: "UPI", child: Text("UPI")),
-                            DropdownMenuItem(
-                              value: "Card",
-                              child: Text("Card"),
-                            ),
-                            DropdownMenuItem(
-                              value: "Bank Transfer",
-                              child: Text("Bank Transfer"),
-                            ),
-                          ],
-                          onChanged: (String? value) {
-                            if (value != null) {
-                              paymentMode = value;
-
-                              Future.delayed(
-                                const Duration(milliseconds: 100),
-                                () {
-                                  confirmFocus.requestFocus();
-                                },
-                              );
-                            }
-                          },
-                        ),
-                        const SizedBox(height: 24),
-
-                        const CustomSectionTitle(
-                          'Stay dates & times',
-                          padding: EdgeInsets.fromLTRB(2, 0, 2, 12),
-                        ),
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: Wrap(
-                            spacing: 8,
-                            children: [
-                              ActionChip(
-                                label: const Text('Today'),
-                                onPressed: () => updateBookingForm(
-                                  () => selectedBookingDate = dateOnly(
-                                    DateTime.now(),
                                   ),
                                 ),
+                              );
+                            }),
+
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: CustomButton.outlineIcon(
+                                onPressed: () {
+                                  final mobileFocus = FocusNode();
+                                  final nameFocus = FocusNode();
+                                  final idFocus = FocusNode();
+                                  final addressFocus = FocusNode();
+                                  final frontFocus = FocusNode();
+                                  final backFocus = FocusNode();
+
+                                  updateBookingForm(() {
+                                    extraGuestControllers.add({
+                                      "mobile": TextEditingController(),
+                                      "name": TextEditingController(),
+                                      "idNumber": TextEditingController(),
+                                      "address": TextEditingController(),
+                                      "mobileFocus": mobileFocus,
+                                      "nameFocus": nameFocus,
+                                      "idFocus": idFocus,
+                                      "addressFocus": addressFocus,
+                                      "frontFocus": frontFocus,
+                                      "backFocus": backFocus,
+                                      "frontPhoto": "",
+                                      "backPhoto": "",
+                                    });
+                                  });
+
+                                  Future.delayed(
+                                    const Duration(milliseconds: 100),
+                                    () {
+                                      mobileFocus.requestFocus();
+                                    },
+                                  );
+                                },
+                                icon: const Icon(
+                                  Icons.person_add_rounded,
+                                  size: 18,
+                                ),
+                                label: const Text("Add guest"),
                               ),
-                              ActionChip(
-                                label: const Text('Tomorrow'),
-                                onPressed: () => updateBookingForm(
-                                  () => selectedBookingDate = dateOnly(
+                            ),
+                          ],
+
+                          const CustomSectionTitle('Rent & payment'),
+
+                          CustomTextField(
+                            controller: rentController,
+                            focusNode: rentFocus,
+                            keyboardType: TextInputType.number,
+                            textInputAction: TextInputAction.next,
+                            decoration: const InputDecoration(
+                              labelText: "Room Rent Per Day *",
+                              prefixIcon: Icon(Icons.currency_rupee_rounded),
+                            ),
+                            onSubmitted: (value) {
+                              daysFocus.requestFocus();
+                            },
+                          ),
+
+                          CustomTextField(
+                            controller: daysController,
+                            onChanged: (_) => updateBookingForm(() {}),
+                            focusNode: daysFocus,
+                            keyboardType: TextInputType.number,
+                            textInputAction: TextInputAction.next,
+                            decoration: const InputDecoration(
+                              labelText: "Number of Days *",
+                              prefixIcon: Icon(Icons.nights_stay_rounded),
+                            ),
+                            onSubmitted: (value) {
+                              advanceFocus.requestFocus();
+                            },
+                          ),
+
+                          CustomTextField(
+                            controller: advanceController,
+                            focusNode: advanceFocus,
+                            keyboardType: TextInputType.number,
+                            textInputAction: TextInputAction.next,
+                            decoration: const InputDecoration(
+                              labelText: "Advance Payment",
+                              prefixIcon: Icon(Icons.payments_rounded),
+                            ),
+                            onSubmitted: (value) {
+                              paymentFocus.requestFocus();
+                            },
+                          ),
+
+                          const SizedBox(height: 15),
+
+                          CustomDropdown<String>(
+                            focusNode: paymentFocus,
+                            initialValue: paymentMode,
+                            decoration: const InputDecoration(
+                              labelText: "Payment Mode",
+                              prefixIcon: Icon(Icons.payment_rounded),
+                              border: OutlineInputBorder(),
+                            ),
+                            items: const [
+                              DropdownMenuItem(
+                                value: "Cash",
+                                child: Text("Cash"),
+                              ),
+                              DropdownMenuItem(
+                                value: "UPI",
+                                child: Text("UPI"),
+                              ),
+                              DropdownMenuItem(
+                                value: "Card",
+                                child: Text("Card"),
+                              ),
+                              DropdownMenuItem(
+                                value: "Bank Transfer",
+                                child: Text("Bank Transfer"),
+                              ),
+                              DropdownMenuItem(
+                                value: "OYO / Online",
+                                child: Text("OYO / Online booking"),
+                              ),
+                            ],
+                            onChanged: (String? value) {
+                              if (value != null) {
+                                paymentMode = value;
+
+                                Future.delayed(
+                                  const Duration(milliseconds: 100),
+                                  () {
+                                    confirmFocus.requestFocus();
+                                  },
+                                );
+                              }
+                            },
+                          ),
+                          const SizedBox(height: 24),
+
+                          const CustomSectionTitle(
+                            'Stay dates & times',
+                            padding: EdgeInsets.fromLTRB(2, 0, 2, 12),
+                          ),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: Wrap(
+                              spacing: 8,
+                              children: [
+                                ActionChip(
+                                  label: const Text('Yesterday'),
+                                  onPressed: () => setBookingDate(
+                                    DateTime.now().subtract(
+                                      const Duration(days: 1),
+                                    ),
+                                  ),
+                                ),
+                                ActionChip(
+                                  label: const Text('Today'),
+                                  onPressed: () =>
+                                      setBookingDate(DateTime.now()),
+                                ),
+                                ActionChip(
+                                  label: const Text('Tomorrow'),
+                                  onPressed: () => setBookingDate(
                                     DateTime.now().add(const Duration(days: 1)),
                                   ),
                                 ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 14),
-                        DateTimeField(
-                          label: 'Check-in date',
-                          value: formatDate(selectedBookingDate),
-                          icon: Icons.calendar_month_rounded,
-                          onTap: selectBookingDate,
-                        ),
-                        DateTimeField(
-                          label: 'Check-out date',
-                          value: formatDate(
-                            selectedBookingDate.add(Duration(days: stayDays())),
-                          ),
-                          icon: Icons.event_available_rounded,
-                          onTap: selectCheckoutDate,
-                        ),
-                        SwitchListTile.adaptive(
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('Set custom times'),
-                          subtitle: Text(
-                            isToday(selectedBookingDate)
-                                ? 'Check-in starts when you confirm · default check-out 11:00 AM'
-                                : 'Default: check-in 12:00 PM · check-out 11:00 AM',
-                          ),
-                          value: customTimes,
-                          onChanged: (value) => updateBookingForm(() {
-                            customTimes = value;
-                            if (!value) {
-                              fromTime = const TimeOfDay(hour: 12, minute: 0);
-                              toTime = const TimeOfDay(hour: 11, minute: 0);
-                            }
-                          }),
-                        ),
-                        if (customTimes) ...[
-                          if (!isToday(selectedBookingDate))
-                            DateTimeField(
-                              label: 'Check-in time',
-                              value: formatTimeOfDay(fromTime),
-                              icon: Icons.login_rounded,
-                              onTap: () => pickTime(true),
+                              ],
                             ),
-                          DateTimeField(
-                            label: 'Check-out time',
-                            value: formatTimeOfDay(toTime),
-                            icon: Icons.logout_rounded,
-                            onTap: () => pickTime(false),
                           ),
+                          const SizedBox(height: 14),
+                          DateTimeField(
+                            label: 'Check-in date',
+                            value: formatDate(selectedBookingDate),
+                            icon: Icons.calendar_month_rounded,
+                            onTap: selectBookingDate,
+                          ),
+                          DateTimeField(
+                            label: 'Check-out date',
+                            value: formatDate(
+                              selectedBookingDate.add(
+                                Duration(days: stayDays()),
+                              ),
+                            ),
+                            icon: Icons.event_available_rounded,
+                            onTap: selectCheckoutDate,
+                          ),
+                          SwitchListTile.adaptive(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('Set custom times'),
+                            subtitle: Text(
+                              isToday(selectedBookingDate)
+                                  ? 'Check-in starts when you confirm · default check-out ${formatTimeOfDay(toTime)}'
+                                  : pastCheckIn()
+                                  ? 'Past check-in at ${formatTimeOfDay(fromTime)} · bill counts from then'
+                                  : 'Default: check-in ${formatTimeOfDay(fromTime)} · check-out ${formatTimeOfDay(toTime)}',
+                            ),
+                            value: customTimes,
+                            onChanged: (value) => updateBookingForm(() {
+                              customTimes = value;
+                              if (!value) {
+                                fromTime = TimeOfDay(
+                                  hour: HotelSettingsStore.checkInMinutes ~/ 60,
+                                  minute:
+                                      HotelSettingsStore.checkInMinutes % 60,
+                                );
+                                toTime = TimeOfDay(
+                                  hour:
+                                      HotelSettingsStore.checkOutMinutes ~/ 60,
+                                  minute:
+                                      HotelSettingsStore.checkOutMinutes % 60,
+                                );
+                              }
+                            }),
+                          ),
+                          if (customTimes) ...[
+                            if (!isToday(selectedBookingDate))
+                              DateTimeField(
+                                label: 'Check-in time',
+                                value: formatTimeOfDay(fromTime),
+                                icon: Icons.login_rounded,
+                                onTap: () => pickTime(true),
+                              ),
+                            DateTimeField(
+                              label: 'Check-out time',
+                              value: formatTimeOfDay(toTime),
+                              icon: Icons.logout_rounded,
+                              onTap: () => pickTime(false),
+                            ),
+                          ],
                         ],
-                      ],
+                      ),
                     ),
                   ),
                 ),
-              ),
-              actions: [
-                CustomButton.text(
-                  onPressed: saving
-                      ? null
-                      : () {
-                          Navigator.pop(dialogContext, false);
-                        },
-                  child: const Text("Cancel"),
-                ),
-                CustomButton(
-                  focusNode: confirmFocus,
-                  onPressed: saving ? null : confirmBooking,
-                  child: Text(
-                    saving
-                        ? saveStage
-                        : isToday(selectedBookingDate)
-                        ? 'Confirm booking'
-                        : 'Confirm future booking',
+                actions: [
+                  CustomButton.text(
+                    onPressed: saving
+                        ? null
+                        : () {
+                            Navigator.pop(dialogContext, false);
+                          },
+                    child: const Text("Cancel"),
                   ),
-                ),
-              ],
-            ),
-          );
-        },
+                  CustomButton(
+                    focusNode: confirmFocus,
+                    onPressed: saving ? null : confirmBooking,
+                    child: Text(
+                      saving
+                          ? saveStage
+                          : futureMode()
+                          ? 'Confirm future booking'
+                          : 'Confirm booking',
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
       );
     },
-  );
+  ).whenComplete(() => formClosed = true);
 }

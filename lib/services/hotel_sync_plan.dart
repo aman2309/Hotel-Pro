@@ -85,6 +85,7 @@ List<HotelSyncChange> planHotelChanges({
   required Map<String, Map<String, dynamic>> local,
   required Map<String, String> baseline,
   required Map<String, String> remoteBaseline,
+  Set<String> explicitDeletes = const {},
 }) {
   final changes = <HotelSyncChange>[];
   for (final entry in local.entries) {
@@ -101,6 +102,15 @@ List<HotelSyncChange> planHotelChanges({
   for (final path in baseline.keys) {
     if (local.containsKey(path)) continue;
     final collection = path.split('/').first;
+    // Records the owner deleted on purpose (e.g. a bill from History).
+    if (explicitDeletes.contains(path)) {
+      changes.add(
+        HotelSyncChange(path, remoteBaseline[path] ?? 'missing', {
+          'deleted': true,
+        }),
+      );
+      continue;
+    }
     if (!const {
       'rooms',
       'bookings',

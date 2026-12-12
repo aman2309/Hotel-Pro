@@ -19,6 +19,19 @@ subprojects {
     project.evaluationDependsOn(":app")
 }
 
+// file_picker skips the Kotlin plugin on AGP 9 (it expects built-in Kotlin,
+// which is off here because other plugins still apply KGP). Apply it for them.
+subprojects {
+    if (name == "file_picker") {
+        pluginManager.withPlugin("com.android.library") {
+            apply(plugin = "org.jetbrains.kotlin.android")
+            extensions.configure<org.jetbrains.kotlin.gradle.dsl.KotlinAndroidProjectExtension> {
+                compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+            }
+        }
+    }
+}
+
 tasks.register<Delete>("clean") {
     delete(rootProject.layout.buildDirectory)
 }

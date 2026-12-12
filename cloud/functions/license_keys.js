@@ -25,6 +25,27 @@ function planFor(id) {
   if (typeof id !== 'string' || !Object.hasOwn(PLANS, id)) throw Error('INVALID_PLAN');
   return PLANS[id];
 }
+// Plans the super admin manages in appConfig/membership; the built-in PLANS
+// are used until that list is saved.
+async function loadPlans(db) {
+  const snap = await db.doc('appConfig/membership').get();
+  const list = snap.exists ? snap.get('plans') : null;
+  if (!Array.isArray(list)) return {...PLANS};
+  const plans = {};
+  for (const p of list) {
+    if (!p || typeof p.id !== 'string' || !/^[A-Za-z0-9_-]{1,40}$/.test(p.id)) continue;
+    const months = Number(p.months), amount = Number(p.amount);
+    if (!Number.isInteger(months) || months < 1 || months > 1200) continue;
+    if (!Number.isInteger(amount) || amount < 0 || amount > 10000000) continue;
+    plans[p.id] = {months, amount, label: String(p.label || `${months} months`).slice(0, 60)};
+  }
+  return plans;
+}
+async function planFromConfig(db, id) {
+  const plans = await loadPlans(db);
+  if (typeof id !== 'string' || !Object.hasOwn(plans, id)) throw Error('INVALID_PLAN');
+  return plans[id];
+}
 function durationMonths(value, unit) {
   if (!Number.isInteger(value) || value < 1 || !['months', 'years'].includes(unit)) throw Error('INVALID_DURATION');
   const months = value * (unit === 'years' ? 12 : 1);
@@ -33,7 +54,7 @@ function durationMonths(value, unit) {
 }
 async function issueKey(db, actor, input, secret) {
   requireAdmin(actor);
-  const plan = planFor(input.planId);
+  const plan = await planFromConfig(db, input.planId);
   if (input.paymentReceived !== true) throw Error('PAYMENT_REQUIRED');
   const months = plan.months;
   const hotelId = input.hotelId || null;
@@ -149,7 +170,7 @@ function istMonth(ms) {
 async function revenue(db, actor, input = {}, now = Date.now()) {
   requireAdmin(actor);
   const snap = await db.collection('licenseKeys').where('paymentReceived', '==', true).get();
-  const plans = Object.entries(PLANS).map(([planId, p]) =>
+  const plans = Object.entries(await loadPlans(db)).map(([planId, p]) =>
     ({planId, label: p.label, price: p.amount, count: 0, amount: 0}));
   const months = new Map();
   for (let i = 5; i >= 0; i--) {
@@ -167,9 +188,14 @@ async function revenue(db, actor, input = {}, now = Date.now()) {
     const month = istMonth(at);
     if (month === current) thisMonth += amount;
     if (months.has(month)) months.set(month, months.get(month) + amount);
-    const plan = plans.find(p => p.planId === k.planId);
+    let plan = plans.find(p => p.planId === k.planId);
+    if (!plan && k.planId) {
+      // A plan deleted later still shows its past revenue.
+      plan = {planId: k.planId, label: k.planLabel || k.planId, price: amount, count: 0, amount: 0};
+      plans.push(plan);
+    }
     if (plan) {plan.count++;plan.amount += amount;}
   }
   return {total, thisMonth, count, plans, months: [...months].map(([month, amount]) => ({month, amount}))};
 }
-module.exports={PLANS,planFor,normalizeKey,hashKey,durationMonths,issueKey,redeemKey,listKeys,revokeKey,revenue};
+module.exports={PLANS,planFor,loadPlans,normalizeKey,hashKey,durationMonths,issueKey,redeemKey,listKeys,revokeKey,revenue};

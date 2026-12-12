@@ -1,34 +1,42 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../services/membership_config.dart';
 import '../theme/custom_colors.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/custom_bottom_sheet.dart';
 import '../widgets/custom_dialog.dart';
 
-// TODO: replace with the real Hotel Pro support details.
-const supportEmail = 'yankees.res@gmail.com';
-const supportMobile = '+91 9893281818';
-
-Future<void> showContactUsDialog(BuildContext context) =>
-    showCustomBottomSheet<void>(
-      context: context,
-      builder: (context) => CustomDialog(
-        title: const Text('Contact us'),
+/// Contact sheet. Email and phone come from the super admin panel
+/// (Plans & contact); [plan] is set when opened from a membership plan.
+Future<void> showContactUsDialog(BuildContext context, {MembershipPlan? plan}) {
+  // Show the last known details at once and refresh them in the background.
+  MembershipConfigService.instance.load();
+  return showCustomBottomSheet<void>(
+    context: context,
+    builder: (context) => ValueListenableBuilder<MembershipConfig>(
+      valueListenable: MembershipConfigService.instance.config,
+      builder: (context, config, _) => CustomDialog(
+        title: Text(plan == null ? 'Contact us' : 'Get ${plan.label} plan'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Padding(
-              padding: EdgeInsets.only(bottom: 8),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
               child: Text(
-                'Need help with Hotel Pro? Reach us here. Tap to copy.',
-                style: TextStyle(color: CustomColors.muted),
+                plan == null
+                    ? 'Need help with Hotel Pro? Reach us here. Tap to copy.'
+                    : '${plan.label} · ${formatPlanPrice(plan.amount)} '
+                          '+ GST. '
+                          'Contact us to buy this plan; we will send your '
+                          'license key. Tap to copy.',
+                style: const TextStyle(color: CustomColors.muted),
               ),
             ),
-            for (final c in const [
-              ('Email', supportEmail, Icons.email_outlined),
-              ('Mobile number', supportMobile, Icons.phone_outlined),
+            for (final c in [
+              ('Email', config.contactEmail, Icons.email_outlined),
+              ('Mobile number', config.contactPhone, Icons.phone_outlined),
             ])
               ListTile(
                 contentPadding: EdgeInsets.zero,
@@ -46,4 +54,6 @@ Future<void> showContactUsDialog(BuildContext context) =>
           ],
         ),
       ),
-    );
+    ),
+  );
+}

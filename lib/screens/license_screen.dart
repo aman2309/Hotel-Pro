@@ -140,7 +140,7 @@ class _LicenseScreenState extends State<LicenseScreen> {
                 ),
               const SizedBox(height: 20),
               const Text(
-                'Your hotel data stays connected to your Firebase account.',
+                'Your hotel data stays safe in your account.',
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 12, color: CustomColors.muted),
               ),

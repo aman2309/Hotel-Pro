@@ -9,14 +9,15 @@ abstract final class CustomColors {
   static const splashGlow = Color(0x334B4D55);
   static const neutralTint = Color(0xFFECEEF1);
   static const surface = Color(0xFFFFFFFF);
-  static const available = Color(0xFF245E50);
-  static const availableTint = Color(0xFFE5F1E9);
-  static const booked = Color(0xFFB94C68);
-  static const bookedTint = Color(0xFFF9E9ED);
-  static const cleaning = Color(0xFF9A651C);
-  static const cleaningTint = Color(0xFFFFF2D9);
-  static const closed = Color(0xFF795548);
-  static const closedTint = Color(0xFFF1E7E1);
+  // Room status colors: deep accents on clearly visible tinted backgrounds.
+  static const available = Color(0xFF14483C);
+  static const availableTint = Color(0xFFC6E3D0);
+  static const booked = Color(0xFF9B2340);
+  static const bookedTint = Color(0xFFF2C9D3);
+  static const cleaning = Color(0xFF7A4A08);
+  static const cleaningTint = Color(0xFFF8D99A);
+  static const closed = Color(0xFF5A3D32);
+  static const closedTint = Color(0xFFE0CCC1);
   static const shadow = Color(0x0A18181B);
   static const background = Color(0xFFF5F6F8);
   static const text = Color(0xFF202124);

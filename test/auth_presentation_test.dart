@@ -41,8 +41,8 @@ void main() {
     await tester.pump();
     expect(find.text('Enter a valid 10-digit mobile number'), findsOneWidget);
     expect(phone.sent, isEmpty);
-    await tester.ensureVisible(find.text('New to Hotel Pro? Create account'));
-    await tester.tap(find.text('New to Hotel Pro? Create account'));
+    await tester.ensureVisible(find.text('Create your hotel account'));
+    await tester.tap(find.text('Create your hotel account'));
     await tester.pumpAndSettle();
     expect(find.byType(HotelSignupScreen), findsOneWidget);
     expect(find.text('Make yourself at home.'), findsOneWidget);
@@ -236,8 +236,8 @@ void main() {
           home: CpanelAuthScreen(onReady: () {}),
         ),
       );
-      await tester.ensureVisible(find.text('New to Hotel Pro? Create account'));
-      await tester.tap(find.text('New to Hotel Pro? Create account'));
+      await tester.ensureVisible(find.text('Create your hotel account'));
+      await tester.tap(find.text('Create your hotel account'));
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.text('Send OTP'));
       expect(find.text('+91'), findsOneWidget);

@@ -1,3 +1,5 @@
+import 'admin_plans_page.dart';
+import 'admin_tutorials_page.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
@@ -45,6 +47,8 @@ class _AdminConsoleState extends State<AdminConsole> {
     ('Hotels', Icons.apartment_rounded),
     ('License keys', Icons.key_rounded),
     ('Activity', Icons.history_rounded),
+    ('Plans & contact', Icons.workspace_premium_outlined),
+    ('Tutorials', Icons.smart_display_outlined),
   ];
   static const _collections = [
     'rooms',
@@ -186,6 +190,10 @@ class _AdminConsoleState extends State<AdminConsole> {
     }
     if (_section == 3) {
       await _loadAudit();
+      return;
+    }
+    if (_section >= 4) {
+      setState(() {});
       return;
     }
     await Future.wait([_loadHotels(), _loadRevenue()]);
@@ -528,6 +536,42 @@ class _AdminConsoleState extends State<AdminConsole> {
         ),
     ],
   );
+
+  /// Completed-bill payments split by how the guest paid (incl. OYO/online).
+  Widget _paymentsCard(Map<String, dynamic> byMode) {
+    const rows = <(String, String, IconData)>[
+      ('cash', 'Cash', Icons.payments_rounded),
+      ('upi', 'UPI', Icons.qr_code_rounded),
+      ('card', 'Card', Icons.credit_card_rounded),
+      ('bankTransfer', 'Bank transfer', Icons.account_balance_rounded),
+      ('online', 'OYO / Online booking', Icons.travel_explore_rounded),
+      ('other', 'Other / not set', Icons.more_horiz_rounded),
+    ];
+    return AdminCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const AdminSectionTitle(
+            'Payments received',
+            subtitle: 'Completed bills in the selected period, by payment mode',
+          ),
+          for (final r in rows)
+            if (r.$1 != 'other' || adminNumber(byMode[r.$1]) > 0)
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(r.$3, size: 20),
+                title: Text(r.$2),
+                trailing: Text(
+                  adminMoney(byMode[r.$1] ?? 0),
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ),
+        ],
+      ),
+    );
+  }
+
   Widget _revenueCard(Map<String, dynamic> revenue) {
     final plans = adminItems({'items': revenue['plans']});
     final months = adminItems({'items': revenue['months']});
@@ -656,7 +700,7 @@ class _AdminConsoleState extends State<AdminConsole> {
         AdminSectionTitle(
           'A clear view of your hotels',
           subtitle: _hotelCursor == null
-              ? 'All hotels connected to this Firebase project'
+              ? 'All registered hotels'
               : 'Metrics for ${_hotels.length} loaded hotels · Load more for complete totals',
           action: CustomButton.icon(
             onPressed: _busy ? null : () => _issueKey(),
@@ -1154,6 +1198,8 @@ class _AdminConsoleState extends State<AdminConsole> {
           ],
         ),
         const SizedBox(height: 20),
+        _paymentsCard(adminMap(stats['payments'])),
+        const SizedBox(height: 20),
         AdminCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1170,7 +1216,7 @@ class _AdminConsoleState extends State<AdminConsole> {
         const SizedBox(height: 28),
         AdminSectionTitle(
           'Hotel records',
-          subtitle: 'Read directly from the shared Firebase backend',
+          subtitle: 'Live hotel records',
           action: TextButton.icon(
             onPressed: _recordBusy ? null : _export,
             icon: const Icon(Icons.download_rounded, size: 18),
@@ -1493,11 +1539,7 @@ class _AdminConsoleState extends State<AdminConsole> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  AppIcon(
-                    size: 34,
-                    radius: 9,
-                    color: CustomColors.onButton,
-                  ),
+                  AppIcon(size: 34, radius: 9, color: CustomColors.onButton),
                   SizedBox(height: 12),
                   Text(
                     'Hotel Pro',
@@ -1593,7 +1635,9 @@ class _AdminConsoleState extends State<AdminConsole> {
             0 => _overview(),
             1 => _hotelsPage(),
             2 => _keysPage(),
-            _ => _auditPage(),
+            3 => _auditPage(),
+            4 => const AdminPlansPage(),
+            _ => const AdminTutorialsPage(),
           };
     return Scaffold(
       drawer: wide ? null : Drawer(child: _navigation(false)),
@@ -1641,8 +1685,8 @@ class _AdminConsoleState extends State<AdminConsole> {
                               ),
                               Text(
                                 _loadedAt == null
-                                    ? 'Connected to Firebase'
-                                    : 'Updated ${_loadedAt!.hour.toString().padLeft(2, '0')}:${_loadedAt!.minute.toString().padLeft(2, '0')} · Firebase',
+                                    ? 'Connected'
+                                    : 'Updated ${_loadedAt!.hour.toString().padLeft(2, '0')}:${_loadedAt!.minute.toString().padLeft(2, '0')}',
                                 style: const TextStyle(
                                   fontSize: 11,
                                   color: CustomColors.muted,

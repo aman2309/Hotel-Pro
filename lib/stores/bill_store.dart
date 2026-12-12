@@ -7,6 +7,8 @@ import '../models/bill_record.dart';
 import '../services/hotel_record_ids.dart';
 import '../services/cloud_sync_service.dart';
 import '../services/hotel_cloud_sync_service.dart';
+import '../services/hotel_cloud_codec.dart';
+import 'customer_store.dart';
 
 class BillStore {
   static const String _storageKey = CloudSyncService.billKey;
@@ -52,6 +54,27 @@ class BillStore {
       bills.add(bill);
     }
 
+    await _saveBillsToDisk();
+  }
+
+  /// Replace a checked-out bill with the owner's corrected copy (History).
+  static Future<void> updateBill(BillRecord bill) async {
+    final index = bills.indexWhere((b) => b.billNumber == bill.billNumber);
+    if (index < 0) throw StateError('Bill not found.');
+    final old = bills[index];
+    bills[index] = bill;
+    await CustomerStore.updateStayForBill(old.mobile, bill);
+    await _saveBillsToDisk();
+  }
+
+  /// Delete a checked-out bill (History); the cloud copy is marked deleted.
+  static Future<void> deleteBill(BillRecord bill) async {
+    await HotelCloudSyncService.instance.registerDeletions([
+      'bills/${HotelCloudCodec.billId(bill.billNumber)}',
+      'bookings/${HotelCloudCodec.billBookingId(bill.billNumber)}',
+    ]);
+    bills.removeWhere((b) => b.billNumber == bill.billNumber);
+    await CustomerStore.removeStayForBill(bill.billNumber);
     await _saveBillsToDisk();
   }
 

@@ -19,8 +19,19 @@ Future<void> showBookingViewDialog(
   bool showFutureBooking = false,
 }) async {
   final bool isFuture = showFutureBooking;
+  // Start every guest's ID photo download now, before the boxes are drawn.
+  // Future bookings are enquiries: load photos only for guests already
+  // saved with photos, never look up a new number.
+  prefetchBookingPhotos(
+    [
+      isFuture ? room.futureMobile : room.mobile,
+      for (final guest in isFuture ? room.futureExtraGuests : room.extraGuests)
+        '${guest['mobile'] ?? ''}',
+    ].where((mobile) => !isFuture || guestHasSavedPhotos(mobile)),
+  );
 
   final String guestMobile = isFuture ? room.futureMobile : room.mobile;
+  final bool showPhotos = !isFuture || guestHasSavedPhotos(guestMobile);
 
   final String guestName = isFuture ? room.futureGuestName : room.guestName;
 
@@ -196,66 +207,45 @@ Future<void> showBookingViewDialog(
     String? caption,
   }) {
     return Expanded(
-      child: FutureBuilder<Uint8List?>(
-        future: resolveBookingPhoto(photoData, mobile, front),
-        builder: (context, snapshot) {
-          final bytes = snapshot.data;
-          final loading = snapshot.connectionState != ConnectionState.done;
-          return InkWell(
-            onTap: loading
-                ? null
-                : () => openLargePhoto(dialogContext, title, bytes),
-            borderRadius: BorderRadius.circular(16),
-            child: Container(
-              height: 150,
-              clipBehavior: Clip.antiAlias,
-              decoration: BoxDecoration(
-                color: CustomColors.background,
-                border: Border.all(color: CustomColors.border),
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Column(
-                children: [
-                  Expanded(
-                    child: loading
-                        ? const Center(child: CircularProgressIndicator())
-                        : bytes == null
-                        ? Center(
-                            child: Text(
-                              snapshot.hasError
-                                  ? 'Could not load photo'
-                                  : 'Photo not available',
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                fontSize: 11,
-                                color: CustomColors.muted,
-                              ),
-                            ),
-                          )
-                        : Image.memory(
-                            bytes,
-                            fit: BoxFit.contain,
-                            errorBuilder: (_, error, stack) => const Center(
-                              child: Text('Photo could not be read'),
-                            ),
-                          ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.all(8),
-                    child: Text(
-                      '${caption ?? title} · tap to view',
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        fontSize: 10,
-                        color: CustomColors.muted,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
+      child: InkWell(
+        onTap: () async {
+          final bytes =
+              cachedBookingPhoto(photoData, mobile, front) ??
+              await resolveBookingPhoto(
+                photoData,
+                mobile,
+                front,
+              ).catchError((_) => null);
+          if (dialogContext.mounted) {
+            await openLargePhoto(dialogContext, title, bytes);
+          }
         },
+        borderRadius: BorderRadius.circular(16),
+        child: Container(
+          height: 150,
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(
+            color: CustomColors.background,
+            border: Border.all(color: CustomColors.border),
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Column(
+            children: [
+              Expanded(child: bookingPhotoView(photoData, mobile, front)),
+              Padding(
+                padding: const EdgeInsets.all(8),
+                child: Text(
+                  '${caption ?? title} · tap to view',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 10,
+                    color: CustomColors.muted,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -423,28 +413,29 @@ Future<void> showBookingViewDialog(
                   ),
                 ],
               ),
-              const CustomSectionTitle("Guest ID photos"),
-              Row(
-                children: [
-                  photoBox(
-                    dialogContext,
-                    "ID FRONT PHOTO",
-                    idFrontPhoto,
-                    guestMobile,
-                    true,
-                    caption: "ID front",
-                  ),
-                  const SizedBox(width: 10),
-                  photoBox(
-                    dialogContext,
-                    "ID BACK PHOTO",
-                    idBackPhoto,
-                    guestMobile,
-                    false,
-                    caption: "ID back",
-                  ),
-                ],
-              ),
+              if (showPhotos) const CustomSectionTitle("Guest ID photos"),
+              if (showPhotos)
+                Row(
+                  children: [
+                    photoBox(
+                      dialogContext,
+                      "ID FRONT PHOTO",
+                      idFrontPhoto,
+                      guestMobile,
+                      true,
+                      caption: "ID front",
+                    ),
+                    const SizedBox(width: 10),
+                    photoBox(
+                      dialogContext,
+                      "ID BACK PHOTO",
+                      idBackPhoto,
+                      guestMobile,
+                      false,
+                      caption: "ID back",
+                    ),
+                  ],
+                ),
               if ((showFutureBooking
                       ? room.futureExtraGuests
                       : room.extraGuests)
@@ -526,28 +517,30 @@ Future<void> showBookingViewDialog(
                                   "Address",
                                   "${guest["address"]}",
                                 ),
-                              const SizedBox(height: 10),
-                              Row(
-                                children: [
-                                  photoBox(
-                                    dialogContext,
-                                    "GUEST ${index + 2} ID FRONT PHOTO",
-                                    extraFrontPhoto,
-                                    extraMobile,
-                                    true,
-                                    caption: "ID front",
-                                  ),
-                                  const SizedBox(width: 10),
-                                  photoBox(
-                                    dialogContext,
-                                    "GUEST ${index + 2} ID BACK PHOTO",
-                                    extraBackPhoto,
-                                    extraMobile,
-                                    false,
-                                    caption: "ID back",
-                                  ),
-                                ],
-                              ),
+                              if (!isFuture || guestHasSavedPhotos(extraMobile))
+                                const SizedBox(height: 10),
+                              if (!isFuture || guestHasSavedPhotos(extraMobile))
+                                Row(
+                                  children: [
+                                    photoBox(
+                                      dialogContext,
+                                      "GUEST ${index + 2} ID FRONT PHOTO",
+                                      extraFrontPhoto,
+                                      extraMobile,
+                                      true,
+                                      caption: "ID front",
+                                    ),
+                                    const SizedBox(width: 10),
+                                    photoBox(
+                                      dialogContext,
+                                      "GUEST ${index + 2} ID BACK PHOTO",
+                                      extraBackPhoto,
+                                      extraMobile,
+                                      false,
+                                      caption: "ID back",
+                                    ),
+                                  ],
+                                ),
                             ],
                           ),
                         ),

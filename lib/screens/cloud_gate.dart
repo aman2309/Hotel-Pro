@@ -48,7 +48,7 @@ class _CloudGateState extends State<CloudGate> {
           ? _GatePhase.failed
           : _GatePhase.desktop;
       _detail = (kIsWeb || defaultTargetPlatform == TargetPlatform.android)
-          ? 'Firebase did not start. Hotel data was not loaded as an empty hotel.'
+          ? 'The app could not connect. Check internet and try again.'
           : null;
       return;
     }
@@ -188,7 +188,7 @@ class _CloudGateState extends State<CloudGate> {
         return const _Notice(
           title: 'Android login',
           body:
-              'Firebase login and cloud sync run on the Android app. This desktop build does not upload local hotel data and does not start a trial.',
+              'Login and cloud sync run on the Android app and the website. This desktop build does not upload hotel data or start a trial.',
         );
       case _GatePhase.login:
         return HotelAuthScreen(onReady: () {});

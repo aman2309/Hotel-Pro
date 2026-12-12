@@ -64,7 +64,7 @@ String adminFailure(Object error) {
     };
     return messages[error.message] ??
         error.message ??
-        'Could not load Firebase data. Retry.';
+        'Could not load data. Retry.';
   }
   return 'Could not complete this request. Check internet and retry.';
 }

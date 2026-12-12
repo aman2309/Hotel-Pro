@@ -26,7 +26,7 @@ test('a new owner gets exactly twelve standard rooms and one server trial', asyn
   assert.equal(second.roomsAdded, 0);
   const license = (await db.doc(`businesses/${uid}/settings/license`).get()).data();
   assert.equal(license.trialStart.toMillis(), now);
-  assert.equal(license.trialEndsAt.toMillis(), now + 10 * 24 * 60 * 60 * 1000);
+  assert.equal(license.trialEndsAt.toMillis(), now + 30 * 24 * 60 * 60 * 1000);
   assert.equal(license.activated, false);
   const rooms = await db.collection(`businesses/${uid}/rooms`).get();
   assert.equal(rooms.size, 12);

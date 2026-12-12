@@ -1,7 +1,8 @@
 const {Timestamp, FieldValue} = require('firebase-admin/firestore');
 
 const REPAIR_AFTER_MS = Date.parse('2026-10-22T18:30:00.000Z');
-const TRIAL_MS = 10 * 24 * 60 * 60 * 1000;
+// New hotels get a 30-day free trial (stored as trialEndsAt).
+const TRIAL_MS = 30 * 24 * 60 * 60 * 1000;
 const DEFAULT_ROOM_NUMBERS = [101, 102, 103, 104, 105, 106, 201, 202, 203, 204, 205, 206];
 const HISTORY = ['bookings', 'guests', 'bills', 'payments', 'expenses'];
 

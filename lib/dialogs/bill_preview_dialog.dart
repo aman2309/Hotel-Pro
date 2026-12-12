@@ -9,6 +9,14 @@ import '../models/bill_record.dart';
 import '../models/room.dart';
 import '../stores/hotel_settings_store.dart';
 import '../services/document_output.dart';
+import '../services/pdf_text.dart';
+
+/// Short bill number for print and screen. Stored numbers are long random
+/// ids (BILL_ + 32 hex); guests only need a short reference.
+String displayBillNumber(String raw) {
+  final match = RegExp(r'^BILL_([0-9a-f]{8})[0-9a-f]{24}$').firstMatch(raw);
+  return match == null ? raw : 'B-${match.group(1)!.toUpperCase()}';
+}
 
 Future<void> showBillPreviewDialog(
   BuildContext context,
@@ -132,199 +140,237 @@ class _BillPreviewDialogState extends State<BillPreviewDialog> {
   String stayDuration() => bill.stayDurationLabel();
 
   Future<void> printBill() async {
-    final pw.Document document = pw.Document();
+    final pw.Document document = pw.Document(
+      theme: await PdfText.theme(),
+      title: 'Bill ${displayBillNumber(bill.billNumber)}',
+    );
     final bool showGst = gstOnBill;
     final int gst = gstAmount();
     final int total = grandTotal();
     final int received = amountReceived();
     final int due = balanceDue();
     final bool checkedOut = isCheckedOut;
+    const double contentWidth = 595.28 - 2 * 32;
+    const PdfColor rule = PdfColors.grey400;
 
-    pw.Widget billLine(String title, String value, {bool bold = false}) {
+    String rs(Object amount) => "\u20B9$amount";
+    String mode(String value) => value.trim().isEmpty ? "" : "  ($value)";
+
+    Future<pw.Widget> billLine(
+      String title,
+      String value, {
+      bool bold = false,
+      double size = 10,
+    }) async {
       return pw.Padding(
         padding: const pw.EdgeInsets.symmetric(vertical: 2),
         child: pw.Row(
-          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
           children: [
-            pw.Text(title),
+            pw.Expanded(
+              child: await PdfText.text(
+                title,
+                fontSize: size,
+                bold: bold,
+                maxWidth: contentWidth * 0.6,
+              ),
+            ),
+            pw.SizedBox(width: 12),
+            await PdfText.text(value, fontSize: size, bold: bold),
+          ],
+        ),
+      );
+    }
+
+    Future<pw.Widget> info(String title, String value) async {
+      return pw.Padding(
+        padding: const pw.EdgeInsets.symmetric(vertical: 2),
+        child: pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
             pw.Text(
-              value,
-              style: bold ? pw.TextStyle(fontWeight: pw.FontWeight.bold) : null,
+              title.toUpperCase(),
+              style: const pw.TextStyle(fontSize: 7, color: PdfColors.grey700),
+            ),
+            await PdfText.text(
+              value.trim().isEmpty ? "-" : value.trim(),
+              fontSize: 10,
+              bold: true,
+              maxWidth: contentWidth / 2 - 12,
             ),
           ],
         ),
       );
     }
 
-    document.addPage(
-      pw.Page(
-        pageFormat: PdfPageFormat.a4,
-        margin: const pw.EdgeInsets.all(35),
-        build: (pw.Context pdfContext) {
-          return pw.Column(
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
-            children: [
-              pw.Center(
-                child: pw.Text(
-                  HotelSettingsStore.hotelName.toUpperCase(),
-                  style: pw.TextStyle(
-                    fontSize: 24,
-                    fontWeight: pw.FontWeight.bold,
-                  ),
-                ),
-              ),
-              pw.SizedBox(height: 5),
-              pw.Center(
-                child: pw.Text(
-                  "FINAL ROOM BILL",
-                  style: pw.TextStyle(
-                    fontSize: 15,
-                    fontWeight: pw.FontWeight.bold,
-                  ),
-                ),
-              ),
-              pw.SizedBox(height: 6),
-              pw.Center(
-                child: pw.Text(
-                  HotelSettingsStore.hotelAddress.toUpperCase(),
-                  textAlign: pw.TextAlign.center,
-                  style: const pw.TextStyle(fontSize: 10),
-                ),
-              ),
-              pw.SizedBox(height: 3),
-              pw.Center(
-                child: pw.Text(
-                  "Mobile: ${HotelSettingsStore.hotelMobile.isEmpty ? "-" : HotelSettingsStore.hotelMobile}",
-                  style: const pw.TextStyle(fontSize: 10),
-                ),
-              ),
-              pw.SizedBox(height: 3),
-              pw.Center(
-                child: pw.Text(
-                  "Registration No.: ${HotelSettingsStore.registrationNumber.isEmpty ? "-" : HotelSettingsStore.registrationNumber}",
-                  textAlign: pw.TextAlign.center,
-                  style: const pw.TextStyle(fontSize: 10),
-                ),
-              ),
-              pw.SizedBox(height: 3),
-              pw.Center(
-                child: pw.Text(
-                  "GST No.: ${HotelSettingsStore.gstNumber.isEmpty ? "-" : HotelSettingsStore.gstNumber}",
-                  textAlign: pw.TextAlign.center,
-                  style: pw.TextStyle(
-                    fontSize: 10,
-                    fontWeight: showGst
-                        ? pw.FontWeight.bold
-                        : pw.FontWeight.normal,
-                  ),
-                ),
-              ),
-              pw.SizedBox(height: 10),
-              pw.Divider(),
-              billLine("Bill No.", bill.billNumber, bold: true),
-              billLine("Customer ID", bill.customerId),
-              billLine("Guest Name", bill.guestName),
-              billLine("Mobile Number", bill.mobile),
-              pw.Divider(),
-              billLine("Room", "${bill.roomNumber} - ${bill.roomType}"),
-              billLine(
-                "Booking Date / Time",
-                formatDateTime(bill.bookingTime ?? bill.bookingDate),
-              ),
-              billLine(
-                "Checkout Date / Time",
-                formatDateTime(bill.checkoutTime),
-              ),
-              billLine("Stay Duration", stayDuration(), bold: true),
-              pw.Divider(),
-              billLine("Room Rate", "Rs. ${bill.roomRate} / Day"),
-              billLine("Booked Days", bill.bookedDays.toString()),
-              billLine("Room Bill", "Rs. ${bill.roomBill}"),
-              pw.SizedBox(height: 8),
-              pw.Text(
-                "EXTRA CHARGES",
-                style: pw.TextStyle(fontWeight: pw.FontWeight.bold),
-              ),
-              pw.SizedBox(height: 5),
-              if (bill.charges.isEmpty) pw.Text("No Extra Charges"),
-              ...bill.charges.map(
-                (charge) => billLine(
-                  Room.extraChargeTitle(charge),
-                  "Rs. ${charge["amount"] ?? 0}",
-                ),
-              ),
-              pw.Divider(),
-              billLine("TOTAL BILL", "Rs. ${bill.totalBill}", bold: true),
-              billLine("DISCOUNT", "Rs. ${bill.discount}"),
-              if (showGst) ...[
-                billLine("TAXABLE AMOUNT", "Rs. ${subtotal()}", bold: true),
-                billLine("GST (${gstRateLabel()}%)", "Rs. $gst", bold: true),
-                billLine("GRAND TOTAL", "Rs. $total", bold: true),
-              ] else
-                billLine(
-                  "FINAL BILL",
-                  "Rs. ${bill.totalBill - bill.discount}",
-                  bold: true,
-                ),
-              pw.SizedBox(height: 8),
-              pw.Text(
-                "PAYMENT SUMMARY",
-                style: pw.TextStyle(fontWeight: pw.FontWeight.bold),
-              ),
-              pw.SizedBox(height: 5),
-              billLine(
-                "ADVANCE",
-                "Rs. ${bill.advance}  (${bill.advancePaymentMode.isEmpty ? "-" : bill.advancePaymentMode})",
-              ),
-              if (bill.partPayments.isNotEmpty) ...[
-                pw.SizedBox(height: 8),
-                pw.Text(
-                  "PART PAYMENT HISTORY",
-                  style: pw.TextStyle(fontWeight: pw.FontWeight.bold),
-                ),
-                pw.SizedBox(height: 4),
-                ...bill.partPayments.map(
-                  (payment) => billLine(
-                    "${formatPartPaymentDateTime(payment["dateTime"])}  •  ${payment["paymentMode"] ?? "-"}",
-                    "Rs. ${payment["amount"] ?? 0}",
-                  ),
-                ),
-                billLine(
-                  "TOTAL PART PAYMENT",
-                  "Rs. ${totalPartPayments()}",
-                  bold: true,
-                ),
-              ],
-              pw.SizedBox(height: 6),
-              if (checkedOut)
-                billLine(
-                  "FINAL BALANCE PAID",
-                  "Rs. ${bill.balance}  (${bill.paymentMode.isEmpty ? "-" : bill.paymentMode})",
-                  bold: true,
-                )
-              else
-                billLine("BALANCE DUE", "Rs. $due", bold: true),
-              pw.Divider(),
-              billLine("TOTAL RECEIVED", "Rs. $received", bold: true),
-              pw.SizedBox(height: 30),
-              pw.Divider(),
-              pw.Center(
-                child: pw.Text(
-                  "Thank You For Staying With Us",
-                  style: pw.TextStyle(fontWeight: pw.FontWeight.bold),
-                ),
-              ),
-              pw.SizedBox(height: 5),
-              pw.Center(
-                child: pw.Text(HotelSettingsStore.hotelName.toUpperCase()),
-              ),
-            ],
-          );
-        },
+    pw.Widget section(String title) => pw.Padding(
+      padding: const pw.EdgeInsets.only(top: 8, bottom: 3),
+      child: pw.Text(
+        title,
+        style: pw.TextStyle(
+          fontSize: 9,
+          fontWeight: pw.FontWeight.bold,
+          color: PdfColors.grey800,
+        ),
       ),
     );
 
-    await DocumentOutput.printPdf(await document.save(), name: bill.billNumber);
+    pw.Widget divider() => pw.Divider(color: rule, thickness: 0.6, height: 10);
+
+    final String hotelAddress = HotelSettingsStore.hotelAddress.trim();
+    final List<String> contact = [
+      if (HotelSettingsStore.hotelMobile.trim().isNotEmpty)
+        "Mobile: ${HotelSettingsStore.hotelMobile.trim()}",
+      if (HotelSettingsStore.registrationNumber.trim().isNotEmpty)
+        "Reg. No.: ${HotelSettingsStore.registrationNumber.trim()}",
+      if (HotelSettingsStore.gstNumber.trim().isNotEmpty)
+        "GSTIN: ${HotelSettingsStore.gstNumber.trim()}",
+    ];
+
+    final List<pw.Widget> content = [
+      pw.Center(
+        child: await PdfText.text(
+          HotelSettingsStore.hotelName.toUpperCase(),
+          fontSize: 18,
+          bold: true,
+          maxWidth: contentWidth,
+          align: pw.TextAlign.center,
+        ),
+      ),
+      if (hotelAddress.isNotEmpty) ...[
+        pw.SizedBox(height: 2),
+        pw.Center(
+          child: await PdfText.text(
+            hotelAddress,
+            fontSize: 9,
+            maxWidth: contentWidth,
+            align: pw.TextAlign.center,
+          ),
+        ),
+      ],
+      if (contact.isNotEmpty) ...[
+        pw.SizedBox(height: 2),
+        pw.Center(
+          child: pw.Text(
+            contact.join("   |   "),
+            style: const pw.TextStyle(fontSize: 9),
+          ),
+        ),
+      ],
+      pw.SizedBox(height: 8),
+      pw.Container(
+        width: double.infinity,
+        padding: const pw.EdgeInsets.symmetric(vertical: 4),
+        color: PdfColors.grey200,
+        child: pw.Center(
+          child: pw.Text(
+            showGst ? "TAX INVOICE" : "ROOM BILL",
+            style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold),
+          ),
+        ),
+      ),
+      pw.SizedBox(height: 6),
+      pw.Row(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.Expanded(
+            child: pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: [
+                await info("Bill No.", displayBillNumber(bill.billNumber)),
+                await info("Guest Name", bill.guestName),
+                await info("Mobile", bill.mobile),
+                if (showGst && bill.customerGstNumber.trim().isNotEmpty)
+                  await info("Customer GSTIN", bill.customerGstNumber.trim()),
+                await info("Room", "${bill.roomNumber} - ${bill.roomType}"),
+              ],
+            ),
+          ),
+          pw.SizedBox(width: 12),
+          pw.Expanded(
+            child: pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: [
+                await info(
+                  "Check-in",
+                  formatDateTime(bill.bookingTime ?? bill.bookingDate),
+                ),
+                await info("Checkout", formatDateTime(bill.checkoutTime)),
+                await info("Stay Duration", stayDuration()),
+                await info(
+                  "Rate / Days",
+                  "${rs(bill.roomRate)} / day  x  ${bill.bookedDays}",
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+      divider(),
+      section("CHARGES"),
+      await billLine("Room Bill", rs(bill.roomBill)),
+      for (final charge in bill.charges)
+        await billLine(
+          Room.extraChargeTitle(charge),
+          rs(charge["amount"] ?? 0),
+        ),
+      divider(),
+      await billLine("Total Bill", rs(bill.totalBill), bold: true),
+      if (bill.discount > 0)
+        await billLine("Discount", "- ${rs(bill.discount)}"),
+      if (showGst) ...[
+        await billLine("Taxable Amount", rs(subtotal())),
+        await billLine("GST (${gstRateLabel()}%)", rs(gst)),
+        await billLine("GRAND TOTAL", rs(total), bold: true, size: 12),
+      ] else
+        await billLine(
+          "FINAL BILL",
+          rs(bill.totalBill - bill.discount),
+          bold: true,
+          size: 12,
+        ),
+      divider(),
+      section("PAYMENTS"),
+      await billLine(
+        "Advance${mode(bill.advancePaymentMode)}",
+        rs(bill.advance),
+      ),
+      for (final payment in bill.partPayments)
+        await billLine(
+          "Part payment  ${formatPartPaymentDateTime(payment["dateTime"])}"
+          "${mode(payment["paymentMode"]?.toString() ?? "")}",
+          rs(payment["amount"] ?? 0),
+        ),
+      if (checkedOut)
+        await billLine(
+          "Paid at checkout${mode(bill.paymentMode)}",
+          rs(bill.balance),
+        ),
+      divider(),
+      await billLine("TOTAL RECEIVED", rs(received), bold: true, size: 11),
+      if (!checkedOut || due > 0)
+        await billLine("BALANCE DUE", rs(due), bold: true, size: 11),
+      pw.SizedBox(height: 18),
+      pw.Center(
+        child: pw.Text(
+          "Thank you for staying with us",
+          style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold),
+        ),
+      ),
+    ];
+
+    document.addPage(
+      pw.MultiPage(
+        pageFormat: PdfPageFormat.a4,
+        margin: const pw.EdgeInsets.symmetric(horizontal: 32, vertical: 28),
+        build: (pw.Context pdfContext) => content,
+      ),
+    );
+
+    await DocumentOutput.printPdf(
+      await document.save(),
+      name: 'Bill-${displayBillNumber(bill.billNumber)}',
+    );
   }
 
   Widget hotelLine(String text, {bool bold = false}) {
@@ -350,7 +396,7 @@ class _BillPreviewDialogState extends State<BillPreviewDialog> {
     return CustomDialog(
       icon: const CustomIconBadge(Icons.receipt_long_rounded),
       title: CustomSheetTitle(
-        "Bill ${bill.billNumber}",
+        "Bill ${displayBillNumber(bill.billNumber)}",
         subtitle: "Room ${bill.roomNumber} · ${bill.guestName}",
       ),
       content: SizedBox(
@@ -424,6 +470,11 @@ class _BillPreviewDialogState extends State<BillPreviewDialog> {
               children: [
                 CustomDetailRow("Guest name", bill.guestName),
                 CustomDetailRow("Mobile number", bill.mobile),
+                if (gstOnBill && bill.customerGstNumber.trim().isNotEmpty)
+                  CustomDetailRow(
+                    "Customer GSTIN",
+                    bill.customerGstNumber.trim(),
+                  ),
               ],
             ),
             const CustomSectionTitle("Stay"),
