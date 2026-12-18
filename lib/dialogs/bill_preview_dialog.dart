@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import '../widgets/custom_bottom_sheet.dart';
 import '../theme/custom_colors.dart';
 import '../widgets/hotel_ui.dart';
@@ -45,10 +47,23 @@ class BillPreviewDialog extends StatefulWidget {
   State<BillPreviewDialog> createState() => _BillPreviewDialogState();
 }
 
+/// Share a checked-out bill as a PDF (WhatsApp, email…) without opening the
+/// preview, e.g. from History. Same PDF as Print.
+Future<void> shareBillPdf(BillRecord bill) async {
+  final state = _BillPreviewDialogState._headless(bill);
+  await state.shareBill();
+}
+
 class _BillPreviewDialogState extends State<BillPreviewDialog> {
+  _BillPreviewDialogState();
+  _BillPreviewDialogState._headless(BillRecord bill)
+    : _headlessBill = bill,
+      gstOnBill = bill.applyGst;
+
+  BillRecord? _headlessBill;
   late bool gstOnBill;
 
-  BillRecord get bill => widget.bill;
+  BillRecord get bill => _headlessBill ?? widget.bill;
 
   @override
   void initState() {
@@ -140,6 +155,20 @@ class _BillPreviewDialogState extends State<BillPreviewDialog> {
   String stayDuration() => bill.stayDurationLabel();
 
   Future<void> printBill() async {
+    await DocumentOutput.printPdf(
+      await buildBillPdf(),
+      name: 'Bill-${displayBillNumber(bill.billNumber)}',
+    );
+  }
+
+  Future<void> shareBill() async {
+    await DocumentOutput.sharePdf(
+      await buildBillPdf(),
+      filename: 'Bill-${displayBillNumber(bill.billNumber)}.pdf',
+    );
+  }
+
+  Future<Uint8List> buildBillPdf() async {
     final pw.Document document = pw.Document(
       theme: await PdfText.theme(),
       title: 'Bill ${displayBillNumber(bill.billNumber)}',
@@ -367,10 +396,7 @@ class _BillPreviewDialogState extends State<BillPreviewDialog> {
       ),
     );
 
-    await DocumentOutput.printPdf(
-      await document.save(),
-      name: 'Bill-${displayBillNumber(bill.billNumber)}',
-    );
+    return document.save();
   }
 
   Widget hotelLine(String text, {bool bold = false}) {
@@ -588,6 +614,11 @@ class _BillPreviewDialogState extends State<BillPreviewDialog> {
             Navigator.pop(context);
           },
           child: const Text("Close"),
+        ),
+        CustomButton.outlineIcon(
+          onPressed: shareBill,
+          icon: const Icon(Icons.share_rounded),
+          label: const Text("Share PDF"),
         ),
         CustomButton.icon(
           onPressed: printBill,

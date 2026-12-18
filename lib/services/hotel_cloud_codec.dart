@@ -641,6 +641,7 @@ class HotelCloudCodec {
       'hotel_admin_password': settings['hotel_admin_password'] ?? 'HOTEL2026',
       'hotel_checkin_time': settings['hotel_checkin_time'] ?? '12:00',
       'hotel_checkout_time': settings['hotel_checkout_time'] ?? '11:00',
+      'hotel_restaurant_menu': settings['hotel_restaurant_menu'] ?? '',
     });
 
     return HotelCloudSnapshot(docs: docs, idsByCollection: ids);

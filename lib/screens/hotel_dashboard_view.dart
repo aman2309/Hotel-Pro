@@ -54,6 +54,7 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
     ('customers', 'Guests', Icons.people_outline_rounded),
     ('reports', 'Reports', Icons.insights_rounded),
     ('history', 'History', Icons.history_rounded),
+    ('restaurant', 'Restaurant', Icons.restaurant_menu_rounded),
     ('expenses', 'Expenses', Icons.account_balance_wallet_outlined),
     ('settings', 'Hotel settings', Icons.tune_rounded),
     ('delete', 'Delete room', Icons.delete_outline_rounded),
@@ -544,6 +545,7 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
                   (a) => [
                     'customers',
                     'history',
+                    'restaurant',
                     'expenses',
                     'plans',
                     'tutorials',
@@ -577,6 +579,7 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
   static const _webQuick = [
     ('customers', 'Guests', Icons.people_outline_rounded),
     ('history', 'History', Icons.history_rounded),
+    ('restaurant', 'Restaurant', Icons.restaurant_menu_rounded),
     ('expenses', 'Expenses', Icons.account_balance_wallet_outlined),
     ('plans', 'Membership plans', Icons.workspace_premium_outlined),
     ('tutorials', 'Tutorials', Icons.smart_display_outlined),

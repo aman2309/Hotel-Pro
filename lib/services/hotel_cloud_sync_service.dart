@@ -815,6 +815,11 @@ class HotelCloudSyncService extends ChangeNotifier {
           'hotel_checkout_time',
           localSettings['hotel_checkout_time']?.toString() ?? '11:00',
         );
+        // Restaurant menu (JSON). Keep the local one if the cloud has none.
+        final menu = localSettings['hotel_restaurant_menu']?.toString() ?? '';
+        if (menu.trim().isNotEmpty) {
+          await prefs.setString('hotel_restaurant_menu', menu);
+        }
       }
 
       debugPrint('[CLOUD_RESTORE] customers restored count=${guests.length}');
@@ -891,6 +896,7 @@ class HotelCloudSyncService extends ChangeNotifier {
         'hotel_checkin_time': prefs.getString('hotel_checkin_time') ?? '12:00',
         'hotel_checkout_time':
             prefs.getString('hotel_checkout_time') ?? '11:00',
+        'hotel_restaurant_menu': prefs.getString('hotel_restaurant_menu') ?? '',
       },
     );
   }

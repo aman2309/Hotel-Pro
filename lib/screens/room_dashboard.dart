@@ -35,6 +35,7 @@ import '../stores/hotel_settings_store.dart';
 import '../dialogs/room_control_dialog.dart';
 import '../dialogs/customer_list_dialog.dart';
 import '../dialogs/stay_history_dialog.dart';
+import '../dialogs/restaurant_dialog.dart';
 import '../dialogs/reports_dialog.dart';
 import '../dialogs/expenses_dialog.dart';
 import '../dialogs/backup_restore_dialog.dart';
@@ -196,6 +197,17 @@ class _RoomDashboardState extends State<RoomDashboard>
       context,
     ).showSnackBar(SnackBar(content: Text(message)));
   }
+
+  /// Restaurant order: add the food to the booked room's bill as charges.
+  Future<void> addFoodToRoom(Room room, List<Map<String, dynamic>> food) =>
+      _runRoomAction(() async {
+        final Room live = liveRoom(room);
+        if (live.status != "BOOKED") {
+          throw StateError('Room ${live.roomNumber} is not booked any more.');
+        }
+        setState(() => live.charges.addAll(food));
+        await saveRooms();
+      });
 
   Future<void> saveRooms() async {
     final prefs = await HotelDataBuffer.getInstance();
@@ -549,9 +561,8 @@ class _RoomDashboardState extends State<RoomDashboard>
     CloudSyncService.autoSyncPaused = true;
     _roomActionDepth++;
     try {
-      // Bill the actual stay: one day per check-out time the guest stayed
-      // past (Settings), not the days entered at booking.
-      final int billDays = HotelSettingsStore.billableDays(room.bookingTime);
+      // Bill the booked days only; late checkout never adds a day by itself.
+      final int billDays = room.days < 1 ? 1 : room.days;
       final int roomBill = room.bookingRate * billDays;
 
       int extraCharges = 0;
@@ -1993,6 +2004,15 @@ class _RoomDashboardState extends State<RoomDashboard>
         'tutorials',
       }.contains(action)) {
         await _handleMenuAction(action);
+      } else if (action == 'restaurant') {
+        // Each food order saves on its own; the menu stays open meanwhile.
+        if (!await ensureMembershipActive(
+          context,
+          onActivated: _reloadAfterCloudApply,
+        )) {
+          return;
+        }
+        await _handleMenuAction(action);
       } else {
         if (!await ensureMembershipActive(
           context,
@@ -2084,6 +2104,13 @@ class _RoomDashboardState extends State<RoomDashboard>
       case "history":
         await showStayHistoryDialog(context);
         setState(() {});
+        break;
+      case "restaurant":
+        await showRestaurantDialog(
+          context,
+          bookedRooms: () => rooms.where((r) => r.status == "BOOKED").toList(),
+          addToRoom: addFoodToRoom,
+        );
         break;
       case "reports":
         await showReportsDialog(context);

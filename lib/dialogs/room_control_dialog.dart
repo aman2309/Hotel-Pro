@@ -27,9 +27,9 @@ Future<String?> showRoomControlDialog(BuildContext context, Room room) {
     room.mobile,
     for (final guest in room.extraGuests) '${guest['mobile'] ?? ''}',
   ]);
-  // Days billed so far, counted by the hotel's check-out time.
-  int billDays() =>
-      HotelSettingsStore.billableDays(room.bookingTime, end: room.checkoutTime);
+  // Bill the booked days only. Late checkout never adds a day by itself;
+  // the owner changes it with Change days.
+  int billDays() => room.days < 1 ? 1 : room.days;
 
   int roomBill() {
     return room.bookingRate * billDays();
@@ -162,8 +162,7 @@ Future<String?> showRoomControlDialog(BuildContext context, Room room) {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          "Booked : ${room.days} days · "
-                          "billed so far : ${billDays()} days",
+                          "Booked : ${room.days} days",
                           style: const TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.bold,
@@ -186,7 +185,7 @@ Future<String?> showRoomControlDialog(BuildContext context, Room room) {
                         ),
                         const Text(
                           "Increase to extend, or lower it if the guest is "
-                          "leaving early. The bill counts the actual stay.",
+                          "leaving early. The bill uses these days.",
                           style: TextStyle(
                             fontSize: 12,
                             color: CustomColors.muted,
@@ -833,10 +832,7 @@ Future<String?> showRoomControlDialog(BuildContext context, Room room) {
                         "${room.bookingDate!.month.toString().padLeft(2, "0")}-"
                         "${room.bookingDate!.year}",
                       ),
-                    Text(
-                      "Stay : ${room.days} days booked · "
-                      "${billDays()} days billed so far",
-                    ),
+                    Text("Stay : ${billDays()} days billed"),
                     LiveStayDuration(
                       start: room.bookingTime,
                       checkout: room.checkoutTime,
