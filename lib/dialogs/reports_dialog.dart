@@ -13,6 +13,8 @@ import '../models/bill_record.dart';
 import '../stores/bill_store.dart';
 import '../stores/hotel_settings_store.dart';
 import 'bill_preview_dialog.dart';
+import 'ota_bookings_dialog.dart';
+import '../stores/ota_store.dart';
 import '../services/document_output.dart';
 
 bool _isSameDay(DateTime first, DateTime second) {
@@ -707,6 +709,14 @@ class _ReportsPanelState extends State<ReportsPanel> {
   DateTime fromDate = DateTime.now();
   DateTime toDate = DateTime.now();
 
+  @override
+  void initState() {
+    super.initState();
+    OtaStore.load().then((_) {
+      if (mounted) setState(() {});
+    });
+  }
+
   void setRange(DateTime from, DateTime to) {
     setState(() {
       fromDate = from;
@@ -906,6 +916,7 @@ class _ReportsPanelState extends State<ReportsPanel> {
             ),
           ],
         ),
+        OtaReportSection(from: fromDate, to: toDate),
         CustomSectionTitle(
           selectedBills.isEmpty ? "Bills" : "Bills (${selectedBills.length})",
           trailing: selectedBills.isEmpty

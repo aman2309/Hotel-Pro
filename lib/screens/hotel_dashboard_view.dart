@@ -9,6 +9,9 @@ import '../widgets/future_booking_badge.dart';
 import '../widgets/custom_bottom_sheet.dart';
 import '../dialogs/reports_dialog.dart';
 import '../dialogs/referral_dialog.dart';
+import '../dialogs/ask_ai_dialog.dart';
+import '../dialogs/ota_bookings_dialog.dart';
+import '../stores/ota_store.dart';
 import '../services/referral_service.dart';
 import '../widgets/hotel_cloud_status_chip.dart';
 import '../widgets/settings_footer.dart';
@@ -50,6 +53,9 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
   void initState() {
     super.initState();
     ReferralService.instance.loadScheme().then((_) {
+      if (mounted) setState(() {});
+    });
+    OtaStore.load().then((_) {
       if (mounted) setState(() {});
     });
   }
@@ -417,6 +423,118 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
     );
   }
 
+  /// Floating "Ask AI" button on the dashboard (app and web).
+  Widget _aiFab() => Tooltip(
+    message: 'Ask AI about your hotel',
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(30),
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF7C4DFF), Color(0xFF00B0FF)],
+        ),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x557C4DFF),
+            blurRadius: 16,
+            offset: Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(30),
+          onTap: () => showAskAiDialog(context),
+          child: const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 20, vertical: 15),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.auto_awesome_rounded, color: Colors.white, size: 21),
+                SizedBox(width: 8),
+                Text(
+                  'Ask AI',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  /// Small OTA shortcut for the home app bar / top bar, shown once the
+  /// hotel has added an OTA. A dot shows today's OTA check-ins.
+  Widget _otaButton({bool label = false}) {
+    final today = DateUtils.dateOnly(DateTime.now());
+    final todayCount = OtaStore.bookings
+        .where((b) => DateUtils.dateOnly(b.checkIn) == today)
+        .length;
+    final icon = Badge(
+      isLabelVisible: todayCount > 0,
+      label: Text('$todayCount'),
+      backgroundColor: CustomColors.available,
+      child: Container(
+        width: 34,
+        height: 34,
+        decoration: BoxDecoration(
+          color: CustomColors.primary.withValues(alpha: .1),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: const Icon(
+          Icons.travel_explore_rounded,
+          size: 19,
+          color: CustomColors.primary,
+        ),
+      ),
+    );
+    return Tooltip(
+      message: todayCount > 0
+          ? 'OTA bookings · $todayCount check-in today'
+          : 'OTA bookings',
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: _openOta,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+          child: label
+              ? Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    icon,
+                    const SizedBox(width: 8),
+                    const Text(
+                      'OTA',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        color: CustomColors.primary,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                  ],
+                )
+              : icon,
+        ),
+      ),
+    );
+  }
+
+  bool get _hasOta =>
+      OtaStore.platforms.isNotEmpty || OtaStore.bookings.isNotEmpty;
+
+  /// Opens OTA bookings; the top-bar badge refreshes after.
+  Future<void> _openOta() async {
+    await showOtaBookingsDialog(context);
+    if (mounted) setState(() {});
+  }
+
   /// Shown only while the super admin keeps the scheme on.
   Widget _referIfOn(Widget Function(ReferralScheme s) child) =>
       ValueListenableBuilder<ReferralScheme>(
@@ -679,6 +797,32 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
                 ),
                 _restaurantToggle(),
                 _referTile(),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: CustomSurface(
+                    padding: EdgeInsets.zero,
+                    child: ListTile(
+                      contentPadding: const EdgeInsets.fromLTRB(18, 5, 14, 5),
+                      leading: const Icon(
+                        Icons.travel_explore_rounded,
+                        color: CustomColors.primary,
+                      ),
+                      title: const Text(
+                        'OTA bookings',
+                        style: TextStyle(fontSize: 14),
+                      ),
+                      subtitle: const Text(
+                        'OYO, Goibibo, MakeMyTrip… bookings record',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: CustomColors.muted,
+                        ),
+                      ),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: _openOta,
+                    ),
+                  ),
+                ),
                 const CustomSectionTitle('Hotel tools'),
                 for (final a in _actions.where(
                   (a) =>
@@ -1148,6 +1292,10 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
           ),
           const HotelCloudStatusChip(),
           const SizedBox(width: 8),
+          if (_hasOta) ...[
+            _otaButton(label: true),
+            const SizedBox(width: 4),
+          ],
           if (HotelSettingsStore.restaurantEnabled) ...[
             _restaurantButton(label: true),
             const SizedBox(width: 4),
@@ -1203,6 +1351,7 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
 
   Widget _webLayout(BuildContext context) => Scaffold(
     backgroundColor: _webCanvas,
+    floatingActionButton: _aiFab(),
     body: Row(
       children: [
         _webSidebar(),
@@ -1266,6 +1415,7 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
       : _mobileLayout(context);
 
   Widget _mobileLayout(BuildContext context) => Scaffold(
+    floatingActionButton: _aiFab(),
     appBar: AppBar(
       backgroundColor: CustomColors.background,
       foregroundColor: CustomColors.text,
@@ -1286,6 +1436,7 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
         ),
       ),
       actions: [
+        if (_hasOta) _otaButton(),
         if (HotelSettingsStore.restaurantEnabled) _restaurantButton(),
         IconButton(
           tooltip: 'Hotel options',

@@ -272,3 +272,24 @@ exports.applyReferralCode = onCall({region: 'asia-south1', maxInstances: 10}, as
     return await referral.applyCode(getFirestore(), uid, request.data?.code, {dryRun: request.data?.dryRun === true});
   } catch (error) { throw referralError(error); }
 });
+
+// "Ask AI" about the hotel's own data (OpenAI; key kept in Secret Manager).
+const openAiKey = defineSecret('OPENAI_API_KEY');
+const hotelAi = require('./hotel_ai');
+exports.askHotelAi = onCall({region: 'asia-south1', maxInstances: 10, memory: '512MiB', timeoutSeconds: 120,
+  secrets: [openAiKey]}, async (request) => {
+  const result = await hotelAi.askHotelAi({
+    db: getFirestore(), uid: request.auth?.uid, businessId: request.data?.businessId,
+    question: request.data?.question, history: request.data?.history, apiKey: openAiKey.value(),
+  });
+  if (result.error) {
+    const messages = {
+      'resource-exhausted': `Today's limit of ${hotelAi.DAILY_LIMIT} questions is used. Try again tomorrow.`,
+      'unavailable': 'AI is busy right now. Try again in a minute.',
+      'permission-denied': 'Hotel owner login required.',
+      'invalid-argument': 'Please type a shorter question.',
+    };
+    throw new HttpsError(result.error, messages[result.error] || 'Could not get an answer. Try again.');
+  }
+  return result;
+});

@@ -643,6 +643,7 @@ class HotelCloudCodec {
       'hotel_checkout_time': settings['hotel_checkout_time'] ?? '11:00',
       'hotel_restaurant_menu': settings['hotel_restaurant_menu'] ?? '',
       'hotel_restaurant_enabled': settings['hotel_restaurant_enabled'] ?? false,
+      'hotel_ota_bookings': settings['hotel_ota_bookings'] ?? '',
     });
 
     return HotelCloudSnapshot(docs: docs, idsByCollection: ids);

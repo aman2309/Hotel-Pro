@@ -824,6 +824,11 @@ class HotelCloudSyncService extends ChangeNotifier {
           'hotel_restaurant_enabled',
           localSettings['hotel_restaurant_enabled'] == true,
         );
+        // OTA bookings (JSON). Keep the local list if the cloud has none.
+        final ota = localSettings['hotel_ota_bookings']?.toString() ?? '';
+        if (ota.trim().isNotEmpty) {
+          await prefs.setString('hotel_ota_bookings', ota);
+        }
       }
 
       debugPrint('[CLOUD_RESTORE] customers restored count=${guests.length}');
@@ -903,6 +908,7 @@ class HotelCloudSyncService extends ChangeNotifier {
         'hotel_restaurant_menu': prefs.getString('hotel_restaurant_menu') ?? '',
         'hotel_restaurant_enabled':
             prefs.getBool('hotel_restaurant_enabled') ?? false,
+        'hotel_ota_bookings': prefs.getString('hotel_ota_bookings') ?? '',
       },
     );
   }
