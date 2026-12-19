@@ -15,6 +15,7 @@ class HotelSettingsStore {
   static const String _adminPasswordKey = "hotel_admin_password";
   static const String checkInTimeKey = "hotel_checkin_time";
   static const String checkOutTimeKey = "hotel_checkout_time";
+  static const String restaurantEnabledKey = "hotel_restaurant_enabled";
 
   static String hotelName = "Hotel";
   static String hotelAddress = "";
@@ -27,6 +28,8 @@ class HotelSettingsStore {
   // new day each time a guest stays past the check-out time.
   static String checkInTime = "12:00";
   static String checkOutTime = "11:00";
+  // Restaurant feature is shown only after the owner turns it on.
+  static bool restaurantEnabled = false;
 
   static int get checkInMinutes => stay.parseClockMinutes(checkInTime, 720);
   static int get checkOutMinutes => stay.parseClockMinutes(checkOutTime, 660);
@@ -110,6 +113,7 @@ class HotelSettingsStore {
     adminPassword = prefs.getString(_adminPasswordKey) ?? "HOTEL2026";
     checkInTime = prefs.getString(checkInTimeKey) ?? "12:00";
     checkOutTime = prefs.getString(checkOutTimeKey) ?? "11:00";
+    restaurantEnabled = prefs.getBool(restaurantEnabledKey) ?? false;
   }
 
   static Future<void> saveSettings({
@@ -122,6 +126,7 @@ class HotelSettingsStore {
     required String adminPasswordValue,
     String? checkInTimeValue,
     String? checkOutTimeValue,
+    bool? restaurantEnabledValue,
   }) async {
     final HotelDataBuffer prefs = await HotelDataBuffer.getInstance();
 
@@ -136,6 +141,9 @@ class HotelSettingsStore {
     adminPassword = adminPasswordValue;
     if (checkInTimeValue != null) checkInTime = checkInTimeValue;
     if (checkOutTimeValue != null) checkOutTime = checkOutTimeValue;
+    if (restaurantEnabledValue != null) {
+      restaurantEnabled = restaurantEnabledValue;
+    }
 
     await prefs.setString(_hotelNameKey, hotelName);
 
@@ -152,6 +160,15 @@ class HotelSettingsStore {
     await prefs.setString(_adminPasswordKey, adminPassword);
     await prefs.setString(checkInTimeKey, checkInTime);
     await prefs.setString(checkOutTimeKey, checkOutTime);
+    await prefs.setBool(restaurantEnabledKey, restaurantEnabled);
+    await HotelCloudSyncService.instance.notifyLocalChanged();
+  }
+
+  /// Turn the Restaurant feature on or off (saved and synced at once).
+  static Future<void> setRestaurantEnabled(bool value) async {
+    final HotelDataBuffer prefs = await HotelDataBuffer.getInstance();
+    restaurantEnabled = value;
+    await prefs.setBool(restaurantEnabledKey, value);
     await HotelCloudSyncService.instance.notifyLocalChanged();
   }
 

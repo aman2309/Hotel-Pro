@@ -8,6 +8,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import '../widgets/busy_overlay.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
@@ -266,13 +267,19 @@ Future<bool?> showBookingDialog(
               required TextEditingController idField,
               required TextEditingController addressField,
             }) async {
-              IdCardScan scan = path.isNotEmpty
-                  ? await IdCardOcr.scanFile(path)
-                  : const IdCardScan();
-
-              if (scan.isEmpty) {
-                scan = await IdCardOcr.scanBytes(bytes);
-              }
+              final IdCardScan scan = await withBusyOverlay(
+                dialogContext,
+                'Reading ID details…',
+                () async {
+                  IdCardScan result = path.isNotEmpty
+                      ? await IdCardOcr.scanFile(path)
+                      : const IdCardScan();
+                  if (result.isEmpty) {
+                    result = await IdCardOcr.scanBytes(bytes);
+                  }
+                  return result;
+                },
+              );
 
               if (!dialogContext.mounted || saving) {
                 return;

@@ -65,6 +65,37 @@ service cloud.firestore {
         && request.resource.data.contactPhone.size() <= 40;
     }
 
+    // Refer & earn scheme, edited by the super admin.
+    match /appConfig/referral {
+      allow read: if true;
+      allow write: if isAdmin()
+        && request.resource.data.keys().hasOnly(['enabled', 'requiredInstalls', 'rewardDays', 'newHotelBonusDays', 'appLink', 'webLink', 'message', 'updatedAt'])
+        && request.resource.data.enabled is bool
+        && request.resource.data.requiredInstalls is int
+        && request.resource.data.requiredInstalls >= 1 && request.resource.data.requiredInstalls <= 100
+        && request.resource.data.rewardDays is int
+        && request.resource.data.rewardDays >= 1 && request.resource.data.rewardDays <= 365
+        && request.resource.data.newHotelBonusDays is int
+        && request.resource.data.newHotelBonusDays >= 0 && request.resource.data.newHotelBonusDays <= 90
+        && request.resource.data.appLink is string && request.resource.data.appLink.size() <= 300
+        && request.resource.data.webLink is string && request.resource.data.webLink.size() <= 300
+        && request.resource.data.message is string && request.resource.data.message.size() <= 1000;
+    }
+
+    // Referral progress: written only by Cloud Functions.
+    match /referralStats/{businessId} {
+      allow get: if canReadBusiness(businessId);
+      allow list: if isAdmin();
+      allow write: if false;
+      match /joins/{joinId} {
+        allow read: if canReadBusiness(businessId);
+        allow write: if false;
+      }
+    }
+    match /referralCodes/{code} {
+      allow read, write: if false;
+    }
+
     // YouTube tutorials shown in hotel Settings, managed by the super admin.
     match /appConfig/tutorials {
       allow read: if true;

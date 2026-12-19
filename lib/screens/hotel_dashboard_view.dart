@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import '../stores/hotel_settings_store.dart';
 import '../models/room.dart';
 import '../theme/custom_colors.dart';
 import '../widgets/hotel_ui.dart';
@@ -7,6 +8,8 @@ import '../widgets/hotel_room_card.dart';
 import '../widgets/future_booking_badge.dart';
 import '../widgets/custom_bottom_sheet.dart';
 import '../dialogs/reports_dialog.dart';
+import '../dialogs/referral_dialog.dart';
+import '../services/referral_service.dart';
 import '../widgets/hotel_cloud_status_chip.dart';
 import '../widgets/settings_footer.dart';
 
@@ -42,6 +45,15 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
   bool _sidebarCollapsed = false;
   String? _status;
   int? _busyRoom;
+
+  @override
+  void initState() {
+    super.initState();
+    ReferralService.instance.loadScheme().then((_) {
+      if (mounted) setState(() {});
+    });
+  }
+
   static const _states = [
     ('EMPTY', 'Available', CustomColors.available, CustomColors.availableTint),
     ('BOOKED', 'Booked', CustomColors.booked, CustomColors.bookedTint),
@@ -71,7 +83,7 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            for (final a in _actions)
+            for (final a in _actions.where((a) => _shown(a.$1)))
               ListTile(
                 leading: Icon(
                   a.$3,
@@ -354,6 +366,131 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
     ),
   );
 
+  /// Restaurant appears only after it is turned on in hotel settings.
+  bool _shown(String action) => switch (action) {
+    'restaurant' => HotelSettingsStore.restaurantEnabled,
+    'refer' => ReferralService.instance.scheme.value.enabled,
+    _ => true,
+  };
+
+  /// Small coloured Restaurant shortcut for the home app bar / top bar.
+  Widget _restaurantButton({bool label = false}) {
+    final icon = Container(
+      width: 34,
+      height: 34,
+      decoration: BoxDecoration(
+        color: CustomColors.cleaningTint,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: const Icon(
+        Icons.restaurant_menu_rounded,
+        size: 19,
+        color: CustomColors.cleaning,
+      ),
+    );
+    return Tooltip(
+      message: 'Restaurant',
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => widget.onAction('restaurant'),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+          child: label
+              ? Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    icon,
+                    const SizedBox(width: 8),
+                    const Text(
+                      'Restaurant',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        color: CustomColors.cleaning,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                  ],
+                )
+              : icon,
+        ),
+      ),
+    );
+  }
+
+  /// Shown only while the super admin keeps the scheme on.
+  Widget _referIfOn(Widget Function(ReferralScheme s) child) =>
+      ValueListenableBuilder<ReferralScheme>(
+        valueListenable: ReferralService.instance.scheme,
+        builder: (_, s, __) => s.enabled ? child(s) : const SizedBox.shrink(),
+      );
+
+  /// Settings: Refer & earn, below Restaurant.
+  Widget _referTile() => _referIfOn(
+    (s) => Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: CustomSurface(
+        padding: EdgeInsets.zero,
+        child: ListTile(
+          contentPadding: const EdgeInsets.fromLTRB(18, 5, 14, 5),
+          leading: const Icon(
+            Icons.card_giftcard_rounded,
+            color: CustomColors.gold,
+          ),
+          title: const Text('Refer & earn', style: TextStyle(fontSize: 14)),
+          subtitle: Text(
+            'Refer ${s.hotelsLabel}, get ${s.rewardDays} days free',
+            style: const TextStyle(fontSize: 12, color: CustomColors.muted),
+          ),
+          trailing: const Icon(Icons.chevron_right_rounded),
+          onTap: () => showReferralDialog(context),
+        ),
+      ),
+    ),
+  );
+
+  /// Settings: Restaurant on/off, right below "Edit hotel information".
+  Widget _restaurantToggle() {
+    final on = HotelSettingsStore.restaurantEnabled;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: CustomSurface(
+        padding: EdgeInsets.zero,
+        child: ListTile(
+          contentPadding: const EdgeInsets.fromLTRB(18, 5, 10, 5),
+          leading: const Icon(
+            Icons.restaurant_menu_rounded,
+            color: CustomColors.primary,
+          ),
+          title: const Text('Restaurant', style: TextStyle(fontSize: 14)),
+          subtitle: Text(
+            on
+                ? 'On · shown on the home screen'
+                : 'Off · turn on to take food orders for rooms',
+            style: const TextStyle(fontSize: 12, color: CustomColors.muted),
+          ),
+          trailing: Switch(
+            value: on,
+            thumbColor: const WidgetStatePropertyAll(Colors.white),
+            trackColor: WidgetStateProperty.resolveWith(
+              (states) => states.contains(WidgetState.selected)
+                  ? CustomColors.available
+                  : CustomColors.muted,
+            ),
+            trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
+            onChanged: (value) async {
+              await HotelSettingsStore.setRestaurantEnabled(value);
+              if (mounted) setState(() {});
+            },
+          ),
+          onTap: () async {
+            await HotelSettingsStore.setRestaurantEnabled(!on);
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+    );
+  }
+
   List<Widget> _home(BuildContext context, {bool web = false}) {
     final visible = widget.rooms
         .where((r) => _status == null || r.status == _status)
@@ -540,18 +677,22 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
                   Icons.storefront_outlined,
                   subtitle: widget.hotelName,
                 ),
+                _restaurantToggle(),
+                _referTile(),
                 const CustomSectionTitle('Hotel tools'),
                 for (final a in _actions.where(
-                  (a) => [
-                    'customers',
-                    'history',
-                    'restaurant',
-                    'expenses',
-                    'plans',
-                    'tutorials',
-                    'contact',
-                    'logout',
-                  ].contains(a.$1),
+                  (a) =>
+                      [
+                        'customers',
+                        'history',
+                        'restaurant',
+                        'expenses',
+                        'plans',
+                        'tutorials',
+                        'contact',
+                        'logout',
+                      ].contains(a.$1) &&
+                      _shown(a.$1),
                 ))
                   _settingsTile(a.$1, a.$2, a.$3),
                 const SizedBox(height: 8),
@@ -580,6 +721,7 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
     ('customers', 'Guests', Icons.people_outline_rounded),
     ('history', 'History', Icons.history_rounded),
     ('restaurant', 'Restaurant', Icons.restaurant_menu_rounded),
+    ('refer', 'Refer & earn', Icons.card_giftcard_rounded),
     ('expenses', 'Expenses', Icons.account_balance_wallet_outlined),
     ('plans', 'Membership plans', Icons.workspace_premium_outlined),
     ('tutorials', 'Tutorials', Icons.smart_display_outlined),
@@ -911,12 +1053,14 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
                     onTap: () => _selectSection(i),
                   ),
                 _webSidebarLabel('QUICK ACCESS'),
-                for (final q in _webQuick)
+                for (final q in _webQuick.where((q) => _shown(q.$1)))
                   _webNavItem(
                     label: q.$2,
                     icon: q.$3,
                     selected: false,
-                    onTap: () => widget.onAction(q.$1),
+                    onTap: () => q.$1 == 'refer'
+                        ? showReferralDialog(context)
+                        : widget.onAction(q.$1),
                   ),
               ],
             ),
@@ -1004,6 +1148,10 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
           ),
           const HotelCloudStatusChip(),
           const SizedBox(width: 8),
+          if (HotelSettingsStore.restaurantEnabled) ...[
+            _restaurantButton(label: true),
+            const SizedBox(width: 4),
+          ],
           IconButton(
             tooltip: 'Refresh',
             onPressed: widget.onRefresh,
@@ -1138,6 +1286,7 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
         ),
       ),
       actions: [
+        if (HotelSettingsStore.restaurantEnabled) _restaurantButton(),
         IconButton(
           tooltip: 'Hotel options',
           onPressed: _options,

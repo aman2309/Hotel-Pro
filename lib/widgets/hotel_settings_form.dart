@@ -246,8 +246,7 @@ class _HotelSettingsFormState extends State<HotelSettingsForm> {
             const Padding(
               padding: EdgeInsets.only(bottom: 12),
               child: Text(
-                'Bills count one day for every check-out time the guest '
-                'stays past. New bookings use these times by default.',
+                'New bookings use these times by default.',
                 style: TextStyle(fontSize: 12, color: CustomColors.muted),
               ),
             ),

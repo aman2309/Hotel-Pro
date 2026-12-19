@@ -9,6 +9,7 @@ import '../services/hotel_cloud_sync_service.dart';
 import '../services/hotel_data_buffer.dart';
 import '../services/hotel_firestore_service.dart';
 import '../services/hotel_onboarding_service.dart';
+import '../services/referral_service.dart';
 import '../services/hotel_license_policy.dart';
 import '../services/license_service.dart';
 import '../services/phone_auth_service.dart';
@@ -126,6 +127,7 @@ class _CloudGateState extends State<CloudGate> {
         await HotelOnboardingService.instance.provisionAfterLogin(
           account.businessId,
         );
+        unawaited(ReferralService.instance.applyPending());
       } catch (error) {
         if (!mounted || ticket != _ticket) return;
         setState(() {

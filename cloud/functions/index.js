@@ -232,3 +232,43 @@ exports.notifyRoomChange = onDocumentWritten(
         roomId: event.params.roomId, error: String(error)});
     }
   });
+
+// Web app ID photo reading (Google Cloud Vision). Android reads on the phone.
+const idCardVision = require('./id_card_vision');
+exports.readIdCard = onCall({region: 'asia-south1', maxInstances: 10, memory: '512MiB'}, async (request) => {
+  const result = await idCardVision.readIdCardText({
+    db: getFirestore(),
+    uid: request.auth?.uid,
+    businessId: request.data?.businessId,
+    image: request.data?.image,
+  });
+  if (result.error) {
+    const message = result.error === 'resource-exhausted'
+      ? 'Daily ID reading limit reached. Enter details manually.'
+      : 'Could not read the ID photo.';
+    throw new HttpsError(result.error, message);
+  }
+  return {text: result.text};
+});
+
+// Refer & earn: hotel code, progress, and applying a friend's code.
+const referral = require('./referral');
+function referralError(error) {
+  const message = referral.MESSAGES[error.message];
+  if (!message) {
+    console.error('referral failed', error);
+    return new HttpsError('internal', 'Could not complete referral. Try again.');
+  }
+  return new HttpsError(error.message === 'OWNER_REQUIRED' ? 'permission-denied' : 'failed-precondition', message);
+}
+exports.getReferralInfo = onCall({region: 'asia-south1', maxInstances: 10}, async (request) => {
+  const {uid} = caller(request);
+  try { return await referral.referralInfo(getFirestore(), uid); }
+  catch (error) { throw referralError(error); }
+});
+exports.applyReferralCode = onCall({region: 'asia-south1', maxInstances: 10}, async (request) => {
+  const {uid} = caller(request);
+  try {
+    return await referral.applyCode(getFirestore(), uid, request.data?.code, {dryRun: request.data?.dryRun === true});
+  } catch (error) { throw referralError(error); }
+});

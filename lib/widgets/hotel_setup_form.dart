@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/phone_auth_service.dart';
+import '../services/referral_service.dart';
 import '../theme/custom_colors.dart';
 import 'app_icon.dart';
 import 'custom_button.dart';
@@ -20,7 +21,9 @@ class _HotelSetupFormState extends State<HotelSetupForm> {
   final _formKey = GlobalKey<FormState>();
   final _owner = TextEditingController();
   final _hotel = TextEditingController();
+  final _code = TextEditingController(text: ReferralService.linkCode());
   bool _sent = false;
+  String? _codeError;
 
   PhoneAuthService get _service => widget.service ?? PhoneAuthService.instance;
 
@@ -28,16 +31,37 @@ class _HotelSetupFormState extends State<HotelSetupForm> {
   void dispose() {
     _owner.dispose();
     _hotel.dispose();
+    _code.dispose();
     super.dispose();
   }
 
   String? _required(String? v, String label) =>
       v == null || v.trim().isEmpty ? 'Please enter $label' : null;
 
-  void _continue() {
+  Future<void> _continue() async {
     if (_sent || !_formKey.currentState!.validate()) return;
     FocusScope.of(context).unfocus();
-    setState(() => _sent = true);
+    setState(() {
+      _sent = true;
+      _codeError = null;
+    });
+    // Optional referral code: checked now, applied once the hotel is ready.
+    final code = _code.text.trim().toUpperCase();
+    ReferralService.instance.pendingCode = null;
+    if (code.isNotEmpty) {
+      try {
+        await ReferralService.instance.check(code);
+        ReferralService.instance.pendingCode = code;
+      } catch (error) {
+        if (!mounted) return;
+        setState(() {
+          _sent = false;
+          _codeError = ReferralService.errorText(error);
+        });
+        return;
+      }
+    }
+    if (!mounted) return;
     _service.completeSetup(
       ownerName: _owner.text.trim(),
       hotelName: _hotel.text.trim(),
@@ -104,11 +128,33 @@ class _HotelSetupFormState extends State<HotelSetupForm> {
                       icon: Icons.apartment_rounded,
                       enabled: !_sent,
                       textCapitalization: TextCapitalization.words,
-                      textInputAction: TextInputAction.done,
+                      textInputAction: TextInputAction.next,
                       autofillHints: const [AutofillHints.organizationName],
-                      onSubmitted: (_) => _continue(),
                       validator: (v) => _required(v, 'Hotel name'),
                     ),
+                    CustomTextField(
+                      controller: _code,
+                      margin: EdgeInsets.only(
+                        bottom: _codeError == null ? 20 : 6,
+                      ),
+                      label: 'Referral code (optional)',
+                      icon: Icons.card_giftcard_rounded,
+                      enabled: !_sent,
+                      textCapitalization: TextCapitalization.characters,
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => _continue(),
+                    ),
+                    if (_codeError != null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 16, left: 4),
+                        child: Text(
+                          _codeError!,
+                          style: const TextStyle(
+                            color: CustomColors.error,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
                     FilledButton(
                       onPressed: _sent ? null : _continue,
                       style: FilledButton.styleFrom(

@@ -1,5 +1,4 @@
 import '../theme/custom_colors.dart';
-import '../theme/app_theme.dart';
 import '../widgets/app_icon.dart';
 import 'package:flutter/material.dart';
 
@@ -73,74 +72,55 @@ class _SplashBody extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final fade = CurvedAnimation(parent: animation, curve: Curves.easeOut);
     return Scaffold(
-      body: Container(
-        width: double.infinity,
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [
-              CustomColors.splashStart,
-              CustomColors.splashEnd,
-              AppColors.primary,
-            ],
-          ),
-        ),
-        child: SafeArea(
+      backgroundColor: CustomColors.splashStart,
+      body: SafeArea(
+        child: SizedBox.expand(
           child: Column(
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               const Spacer(),
               FadeTransition(
-                opacity: CurvedAnimation(
-                  parent: animation,
-                  curve: Curves.easeIn,
-                ),
-                child: ScaleTransition(
-                  scale: Tween<double>(begin: .85, end: 1).animate(
-                    CurvedAnimation(
-                      parent: animation,
-                      curve: Curves.easeOutCubic,
-                    ),
-                  ),
+                opacity: fade,
+                child: SlideTransition(
+                  position: Tween<Offset>(
+                    begin: const Offset(0, .04),
+                    end: Offset.zero,
+                  ).animate(fade),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Container(
-                        padding: const EdgeInsets.all(28),
+                      DecoratedBox(
                         decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(32),
-                          border: Border.all(color: CustomColors.splashRing),
-                          color: CustomColors.splashGlass,
+                          borderRadius: BorderRadius.circular(22),
                           boxShadow: const [
                             BoxShadow(
-                              color: CustomColors.splashGlow,
-                              blurRadius: 70,
+                              color: Color(0x40000000),
+                              blurRadius: 24,
+                              offset: Offset(0, 10),
                             ),
                           ],
                         ),
-                        child: const AppIcon(
-                          size: 76,
-                          radius: 20,
-                          color: AppColors.gold,
-                        ),
+                        child: const AppIcon(size: 88, radius: 22),
                       ),
-                      const SizedBox(height: 30),
+                      const SizedBox(height: 22),
                       const Text(
                         'Hotel Pro',
                         style: TextStyle(
-                          color: CustomColors.surface,
-                          fontSize: 30,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 4,
+                          color: Colors.white,
+                          fontSize: 26,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -.3,
                         ),
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 6),
                       const Text(
-                        'Every stay, beautifully managed.',
+                        'Hotel management',
                         style: TextStyle(
-                          color: CustomColors.muted,
-                          fontSize: 15,
+                          color: Color(0x99FFFFFF),
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
                     ],
@@ -149,23 +129,23 @@ class _SplashBody extends StatelessWidget {
               ),
               const Spacer(),
               const SizedBox(
-                width: 96,
-                child: LinearProgressIndicator(
-                  minHeight: 2,
-                  color: AppColors.gold,
-                  backgroundColor: CustomColors.border,
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: Color(0x80FFFFFF),
                 ),
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 28),
               const Text(
-                'YOUR HOTEL. YOUR WORLD.',
+                'by 79folds',
                 style: TextStyle(
-                  color: CustomColors.bannerRing,
-                  fontSize: 10,
-                  letterSpacing: 2,
+                  color: Color(0x66FFFFFF),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
                 ),
               ),
-              const SizedBox(height: 36),
+              const SizedBox(height: 22),
             ],
           ),
         ),

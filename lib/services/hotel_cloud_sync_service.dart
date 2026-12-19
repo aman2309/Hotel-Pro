@@ -820,6 +820,10 @@ class HotelCloudSyncService extends ChangeNotifier {
         if (menu.trim().isNotEmpty) {
           await prefs.setString('hotel_restaurant_menu', menu);
         }
+        await prefs.setBool(
+          'hotel_restaurant_enabled',
+          localSettings['hotel_restaurant_enabled'] == true,
+        );
       }
 
       debugPrint('[CLOUD_RESTORE] customers restored count=${guests.length}');
@@ -897,6 +901,8 @@ class HotelCloudSyncService extends ChangeNotifier {
         'hotel_checkout_time':
             prefs.getString('hotel_checkout_time') ?? '11:00',
         'hotel_restaurant_menu': prefs.getString('hotel_restaurant_menu') ?? '',
+        'hotel_restaurant_enabled':
+            prefs.getBool('hotel_restaurant_enabled') ?? false,
       },
     );
   }

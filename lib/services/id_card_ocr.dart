@@ -1,7 +1,13 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:image/image.dart' as img;
+
+import 'hotel_firestore_service.dart';
+import 'web_ocr.dart';
 
 class IdCardScan {
   const IdCardScan({this.name, this.idNumber, this.address});
@@ -70,7 +76,17 @@ class IdCardOcr {
   }
 
   static Future<IdCardScan> scanBytes(Uint8List bytes) async {
-    if (kIsWeb) return const IdCardScan();
+    if (kIsWeb) {
+      // Web app: Google Cloud Vision (server), then the in-browser reader as
+      // a backup. Both feed the same parser as Android.
+      final String cloud = await _cloudText(bytes);
+      if (cloud.trim().isNotEmpty) {
+        final IdCardScan scan = parse(cloud);
+        if (!scan.isEmpty) return scan;
+      }
+      final String text = await recognizeTextWeb(bytes);
+      return text.trim().isEmpty ? const IdCardScan() : parse(text);
+    }
     final File file = File(
       '${Directory.systemTemp.path}/id_ocr_${DateTime.now().microsecondsSinceEpoch}.jpg',
     );
@@ -81,6 +97,43 @@ class IdCardOcr {
       try {
         await file.delete();
       } catch (_) {}
+    }
+  }
+
+  /// Big phone photos are shrunk (still sharp enough to read) so the upload
+  /// stays under the function's ~2 MB limit.
+  static Uint8List _ocrSized(Uint8List bytes) {
+    if (bytes.length <= 1500 * 1024) return bytes;
+    final img.Image? decoded = img.decodeImage(bytes);
+    if (decoded == null) return bytes;
+    img.Image frame = decoded;
+    const int maxEdge = 2000;
+    if (frame.width > maxEdge || frame.height > maxEdge) {
+      frame = frame.width >= frame.height
+          ? img.copyResize(frame, width: maxEdge)
+          : img.copyResize(frame, height: maxEdge);
+    }
+    return Uint8List.fromList(img.encodeJpg(frame, quality: 85));
+  }
+
+  static Future<String> _cloudText(Uint8List bytes) async {
+    final String? businessId = HotelFirestoreService.instance.businessId;
+    if (businessId == null || businessId.isEmpty) return '';
+    try {
+      final result = await FirebaseFunctions.instanceFor(region: 'asia-south1')
+          .httpsCallable(
+            'readIdCard',
+            options: HttpsCallableOptions(timeout: const Duration(seconds: 40)),
+          )
+          .call(<String, dynamic>{
+            'businessId': businessId,
+            'image': base64Encode(_ocrSized(bytes)),
+          });
+      final data = result.data;
+      return data is Map ? '${data['text'] ?? ''}' : '';
+    } catch (error) {
+      debugPrint('ID cloud OCR failed: $error');
+      return '';
     }
   }
 
@@ -189,6 +242,20 @@ class IdCardOcr {
       }
     }
 
+    // A blurry digit (or a test card) can fail the checksum. Accept the
+    // printed "1234 5678 9012" group anyway — also when the reader split it
+    // over two lines — but never the 16-digit VID. The owner checks it.
+    final RegExp printedGroup = RegExp(
+      r'(?<!\d[ \t]?)(\d{4})[ \t]*\n?[ \t]*(\d{4})[ \t]*\n?[ \t]*(\d{4})(?![ \t]*\d)',
+    );
+    for (final RegExpMatch m in printedGroup.allMatches(compact)) {
+      final String before = compact
+          .substring((m.start - 12).clamp(0, m.start), m.start)
+          .toLowerCase();
+      if (before.contains('vid')) continue;
+      final String digits = '${m[1]}${m[2]}${m[3]}';
+      if (_looksLikeAadhaar(digits)) return _formatAadhaar(digits);
+    }
     return null;
   }
 
@@ -554,8 +621,9 @@ class IdCardOcr {
   }
 
   static String? _addressFrom(List<String> lines, {String? name}) {
-    // Prefer the English address (Aadhaar prints Hindi and English side by
-    // side); fall back to a relation line (S/O, W/O…), then the Hindi one.
+    // Aadhaar prints the address in Hindi and English. Try every way in:
+    // the English "Address" label, an S/O·W/O line, backwards from the PIN
+    // code, then the Hindi "पता" label. Prefer a result that reaches the PIN.
     int? english, hindi, relation;
     for (int i = 0; i < lines.length; i++) {
       final String line = lines[i];
@@ -567,36 +635,75 @@ class IdCardOcr {
         relation = i;
       }
     }
-    int start = english ?? relation ?? hindi ?? -1;
-
-    // No label: build the block backwards from the PIN code line.
-    if (start < 0) {
-      for (int i = 0; i < lines.length; i++) {
-        if (_pinCode.hasMatch(lines[i]) &&
-            !_isAadhaarLine(lines[i]) &&
-            lines[i].replaceAll(RegExp(r'[\d\s,.\-]'), '').length >= 3) {
-          start = i;
-          while (start > 0 &&
-              i - start < 4 &&
-              !_endsAddress(lines[start - 1]) &&
-              !_skipInAddress(lines[start - 1]) &&
-              !_isBoilerplate(lines[start - 1]) &&
-              _asPersonName(lines[start - 1]) != name) {
-            start--;
-          }
-          break;
-        }
-      }
-    }
-    if (start < 0) return null;
-
-    final bool hindiBlock =
-        start == hindi && english == null && relation == null;
     final String nameKey = (name ?? '').toUpperCase().replaceAll(
       RegExp(r'[^A-Z\u0900-\u097F]'),
       '',
     );
+    final int? fromPin = _pinBlockStart(lines, name, hindi: false);
+    final int? fromHindiPin = _pinBlockStart(lines, name, hindi: true);
 
+    final List<String> found = <String?>[
+      if (english != null) _collectAddress(lines, english, false, nameKey),
+      if (relation != null) _collectAddress(lines, relation, false, nameKey),
+      if (fromPin != null) _collectAddress(lines, fromPin, false, nameKey),
+      if (hindi != null) _collectAddress(lines, hindi, true, nameKey),
+      if (fromHindiPin != null)
+        _collectAddress(lines, fromHindiPin, true, nameKey),
+    ].whereType<String>().toList();
+    if (found.isEmpty) return null;
+    // English with PIN, then any English, then Hindi with PIN, then any.
+    bool isHindi(String t) => _hindiLetters(t) > _latinLetters(t);
+    for (final bool hindiPass in [false, true]) {
+      for (final String text in found) {
+        if (isHindi(text) == hindiPass && _pinCode.hasMatch(text)) return text;
+      }
+      for (final String text in found) {
+        if (isHindi(text) == hindiPass) return text;
+      }
+    }
+    return found.first;
+  }
+
+  /// First line of the address block that ends at a PIN code line, in the
+  /// requested script (English or Hindi).
+  static int? _pinBlockStart(
+    List<String> lines,
+    String? name, {
+    required bool hindi,
+  }) {
+    for (int i = 0; i < lines.length; i++) {
+      final String line = lines[i];
+      if (!_pinCode.hasMatch(line) || _isAadhaarLine(line)) continue;
+      final bool lineHindi = _hindiLetters(line) > _latinLetters(line);
+      if (lineHindi != hindi &&
+          line.replaceAll(RegExp(r'[\d\s,.\-]'), '').isNotEmpty) {
+        continue;
+      }
+      int start = i;
+      while (start > 0 && i - start < 5) {
+        final String prev = lines[start - 1];
+        if (_endsAddress(prev) ||
+            _skipInAddress(prev) ||
+            _isBoilerplate(prev) ||
+            _addressLabel.hasMatch(prev) ||
+            prev.contains('पता') ||
+            (_hindiLetters(prev) > _latinLetters(prev)) != hindi ||
+            (name != null && _asPersonName(prev) == name)) {
+          break;
+        }
+        start--;
+      }
+      return start;
+    }
+    return null;
+  }
+
+  static String? _collectAddress(
+    List<String> lines,
+    int start,
+    bool hindiBlock,
+    String nameKey,
+  ) {
     final List<String> collected = [];
     for (int i = start; i < lines.length && collected.length < 8; i++) {
       String line = lines[i].trim();
@@ -610,7 +717,7 @@ class IdCardOcr {
       // Keep to one script: the other language's copy of the same address.
       final int latin = _latinLetters(line), deva = _hindiLetters(line);
       if (!hindiBlock && deva > latin) continue;
-      if (hindiBlock && latin > deva && deva > 0) continue;
+      if (hindiBlock && latin > deva) continue;
       // The guest's own name line is not part of the address.
       final String key = line.toUpperCase().replaceAll(
         RegExp(r'[^A-Z\u0900-\u097F]'),

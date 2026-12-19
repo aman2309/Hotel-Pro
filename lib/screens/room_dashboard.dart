@@ -2005,6 +2005,7 @@ class _RoomDashboardState extends State<RoomDashboard>
       }.contains(action)) {
         await _handleMenuAction(action);
       } else if (action == 'restaurant') {
+        if (!HotelSettingsStore.restaurantEnabled) return;
         // Each food order saves on its own; the menu stays open meanwhile.
         if (!await ensureMembershipActive(
           context,

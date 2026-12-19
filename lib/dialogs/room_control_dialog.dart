@@ -800,230 +800,464 @@ Future<String?> showRoomControlDialog(BuildContext context, Room room) {
             );
           }
 
+          String dmy(DateTime? d) => d == null
+              ? '-'
+              : '${d.day.toString().padLeft(2, "0")}-'
+                    '${d.month.toString().padLeft(2, "0")}-${d.year}';
+
+          Widget infoCell(String label, Widget value) => SizedBox(
+            width: 200,
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Text(
+                    label.toUpperCase(),
+                    style: const TextStyle(
+                      fontSize: 10,
+                      letterSpacing: .8,
+                      color: CustomColors.muted,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  DefaultTextStyle.merge(
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: CustomColors.text,
+                    ),
+                    child: value,
+                  ),
+                ],
+              ),
+            ),
+          );
+
+          Widget billRow(
+            String label,
+            String value, {
+            bool strong = false,
+          }) => Padding(
+            padding: const EdgeInsets.symmetric(vertical: 3),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: strong ? 15 : 13,
+                      fontWeight: strong ? FontWeight.w700 : FontWeight.w500,
+                      color: strong ? CustomColors.text : CustomColors.muted,
+                    ),
+                  ),
+                ),
+                Text(
+                  value,
+                  style: TextStyle(
+                    fontSize: strong ? 15 : 13,
+                    fontWeight: strong ? FontWeight.w800 : FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          );
+
+          Widget tile(
+            IconData icon,
+            String label,
+            VoidCallback onTap, {
+            Color color = CustomColors.primary,
+            Color tint = CustomColors.neutralTint,
+            VoidCallback? onDoubleTap,
+          }) => Material(
+            color: CustomColors.surface,
+            borderRadius: BorderRadius.circular(18),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(18),
+              onTap: onTap,
+              onDoubleTap: onDoubleTap,
+              child: Container(
+                height: 108,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 12,
+                ),
+                decoration: BoxDecoration(
+                  border: Border.all(color: CustomColors.border),
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Container(
+                      width: 46,
+                      height: 46,
+                      decoration: BoxDecoration(
+                        color: tint,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(icon, size: 24, color: color),
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      label,
+                      maxLines: 2,
+                      textAlign: TextAlign.center,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        height: 1.15,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+
+          Widget section(String title, List<Widget> tiles) => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(2, 18, 2, 10),
+                child: Row(
+                  children: [
+                    const Expanded(child: Divider()),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      child: Text(
+                        title.toUpperCase(),
+                        style: const TextStyle(
+                          fontSize: 12,
+                          letterSpacing: 1.2,
+                          fontWeight: FontWeight.w800,
+                          color: CustomColors.muted,
+                        ),
+                      ),
+                    ),
+                    const Expanded(child: Divider()),
+                  ],
+                ),
+              ),
+              LayoutBuilder(
+                builder: (context, box) {
+                  final int cols = box.maxWidth >= 420 ? 3 : 2;
+                  final double w = (box.maxWidth - 10 * (cols - 1)) / cols;
+                  return Wrap(
+                    alignment: WrapAlignment.center,
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [
+                      for (final t in tiles) SizedBox(width: w, child: t),
+                    ],
+                  );
+                },
+              ),
+            ],
+          );
+
+          final String guest = room.guestName.trim().isEmpty
+              ? 'Guest'
+              : room.guestName.trim();
+          final int paid = room.advance + totalPartPayments();
+
           return CustomDialog(
-            title: Text("ROOM ${room.roomNumber}"),
+            title: Row(
+              children: [
+                Text("Room ${room.roomNumber}"),
+                const SizedBox(width: 10),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: CustomColors.bookedTint,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: const Text(
+                    "Booked",
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: CustomColors.booked,
+                    ),
+                  ),
+                ),
+              ],
+            ),
             content: SizedBox(
               width: 480,
               child: SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    const Text(
-                      "● BOOKED",
-                      style: TextStyle(
-                        color: CustomColors.error,
-                        fontSize: 19,
-                        fontWeight: FontWeight.bold,
+                    // Hero: guest + balance
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(18, 16, 10, 18),
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [CustomColors.splashStart, Color(0xFF2E3038)],
+                        ),
+                        borderRadius: BorderRadius.circular(22),
                       ),
-                    ),
-                    const Divider(),
-                    Text("Guest Name : ${room.guestName}"),
-                    Text("Mobile : ${room.mobile}"),
-                    Text("ID Number : ${room.idNumber}"),
-                    if (room.guestAddress.isNotEmpty)
-                      Text("Address : ${room.guestAddress}"),
-                    Text("Room Type : ${room.roomType}"),
-                    Text("Room Rent : ₹${room.bookingRate} / Day"),
-                    if (room.bookingDate != null)
-                      Text(
-                        "Booking Date : "
-                        "${room.bookingDate!.day.toString().padLeft(2, "0")}-"
-                        "${room.bookingDate!.month.toString().padLeft(2, "0")}-"
-                        "${room.bookingDate!.year}",
-                      ),
-                    Text("Stay : ${billDays()} days billed"),
-                    LiveStayDuration(
-                      start: room.bookingTime,
-                      checkout: room.checkoutTime,
-                      prefix: 'Elapsed: ',
-                    ),
-                    const Divider(),
-                    Text(
-                      "Current Bill : ₹${totalBill()}",
-                      style: const TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    if (room.applyGst) ...[
-                      GestureDetector(
-                        onDoubleTap: () => setGst(false),
-                        child: Text(
-                          "GST ${HotelSettingsStore.gstRateLabel()}% : ₹${gstAmount()}",
-                          style: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              CircleAvatar(
+                                radius: 24,
+                                backgroundColor: const Color(0x26FFFFFF),
+                                foregroundColor: CustomColors.onButton,
+                                child: Text(
+                                  guest[0].toUpperCase(),
+                                  style: const TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      guest,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: CustomColors.onButton,
+                                        fontSize: 18,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    Text(
+                                      room.mobile,
+                                      style: const TextStyle(
+                                        color: Color(0xB3FFFFFF),
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: 'Edit guest details',
+                                onPressed: editGuest,
+                                color: CustomColors.onButton,
+                                icon: const Icon(Icons.edit_outlined),
+                              ),
+                            ],
                           ),
-                        ),
-                      ),
-                      Text(
-                        "Grand Total : ₹${grandTotal()}",
-                        style: const TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ],
-                    Text("Advance : ₹${room.advance}"),
-                    Text(
-                      "Balance : ₹${balance()}",
-                      style: const TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 4),
-                    SizedBox(
-                      width: double.infinity,
-                      child: CustomButton.icon(
-                        onPressed: addDays,
-                        icon: const Icon(Icons.more_time_rounded),
-                        label: const Text("Change days"),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    SizedBox(
-                      width: double.infinity,
-                      child: CustomButton.outlineIcon(
-                        onPressed: changeCheckIn,
-                        icon: const Icon(Icons.history_rounded),
-                        label: const Text("Change check-in date"),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    SizedBox(
-                      width: double.infinity,
-                      child: CustomButton.icon(
-                        onPressed: addBilling,
-                        icon: const Icon(Icons.add_card_rounded),
-                        label: const Text("Add billing"),
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    SizedBox(
-                      width: double.infinity,
-                      child: CustomButton.outlineIcon(
-                        onPressed: viewBill,
-                        icon: const Icon(Icons.receipt_long_rounded),
-                        label: const Text("View bill"),
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-
-                    SizedBox(
-                      width: double.infinity,
-                      child: CustomButton.icon(
-                        onPressed: addPartPayment,
-                        icon: const Icon(Icons.payments_rounded),
-                        label: const Text("Part payment"),
+                          const SizedBox(height: 16),
+                          const Text(
+                            'BALANCE TO COLLECT',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: Color(0x99FFFFFF),
+                              fontSize: 11,
+                              letterSpacing: 1.4,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '₹${balance()}',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              color: CustomColors.onButton,
+                              fontSize: 38,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: -1,
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          Row(
+                            children: [
+                              for (final (label, value) in [
+                                ('Rent', '₹${room.bookingRate}/day'),
+                                ('Days', '${billDays()}'),
+                                ('Total', '₹${grandTotal()}'),
+                              ])
+                                Expanded(
+                                  child: Column(
+                                    children: [
+                                      Text(
+                                        value,
+                                        style: const TextStyle(
+                                          color: CustomColors.onButton,
+                                          fontWeight: FontWeight.w700,
+                                          fontSize: 15,
+                                        ),
+                                      ),
+                                      Text(
+                                        label,
+                                        style: const TextStyle(
+                                          color: Color(0x99FFFFFF),
+                                          fontSize: 11,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
                       ),
                     ),
-
-                    const SizedBox(height: 4),
-
-                    SizedBox(
-                      width: double.infinity,
-                      child: CustomButton.outlineIcon(
-                        onPressed: () async {
-                          await showBookingViewDialog(dialogContext, room);
-                        },
-                        icon: const Icon(Icons.visibility_rounded),
-                        label: const Text("View booking"),
+                    const SizedBox(height: 12),
+                    // Stay details
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(12, 14, 12, 4),
+                      decoration: BoxDecoration(
+                        color: CustomColors.surface,
+                        border: Border.all(color: CustomColors.border),
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: Wrap(
+                        alignment: WrapAlignment.center,
+                        spacing: 12,
+                        children: [
+                          infoCell('Room type', Text(room.roomType)),
+                          infoCell(
+                            'Check-in',
+                            Text(dmy(room.bookingTime ?? room.bookingDate)),
+                          ),
+                          infoCell(
+                            'Elapsed',
+                            LiveStayDuration(
+                              start: room.bookingTime,
+                              checkout: room.checkoutTime,
+                            ),
+                          ),
+                          if (room.idNumber.isNotEmpty)
+                            infoCell('ID number', Text(room.idNumber)),
+                          if (room.guestAddress.isNotEmpty)
+                            infoCell(
+                              'Address',
+                              Text(
+                                room.guestAddress,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                        ],
                       ),
                     ),
-                    const SizedBox(height: 4),
-                    SizedBox(
-                      width: double.infinity,
-                      child: CustomButton.outlineIcon(
-                        onPressed: editGuest,
-                        icon: const Icon(Icons.edit_note_rounded),
-                        label: const Text("Edit guest details"),
+                    const SizedBox(height: 12),
+                    // Bill card
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: CustomColors.neutralTint,
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: Column(
+                        children: [
+                          billRow(
+                            'Room (₹${room.bookingRate} × ${billDays()})',
+                            '₹${roomBill()}',
+                          ),
+                          if (extraCharges() > 0)
+                            billRow('Extra charges', '₹${extraCharges()}'),
+                          if (room.applyGst)
+                            GestureDetector(
+                              onDoubleTap: () => setGst(false),
+                              child: billRow(
+                                'GST ${HotelSettingsStore.gstRateLabel()}%',
+                                '₹${gstAmount()}',
+                              ),
+                            ),
+                          billRow('Total', '₹${grandTotal()}', strong: true),
+                          if (paid > 0)
+                            billRow('Paid (advance + part)', '- ₹$paid'),
+                        ],
                       ),
                     ),
-
                     if (room.futureBooking) ...[
                       const SizedBox(height: 12),
                       FutureBookingBadge(room),
                       const SizedBox(height: 8),
-                      SizedBox(
-                        width: double.infinity,
-                        child: CustomButton.outlineIcon(
-                          onPressed: () =>
-                              Navigator.pop(dialogContext, 'CANCEL_FUTURE'),
-                          icon: const Icon(Icons.event_busy_rounded),
-                          label: const Text('Cancel future booking'),
-                        ),
+                      CustomButton.outlineIcon(
+                        onPressed: () =>
+                            Navigator.pop(dialogContext, 'CANCEL_FUTURE'),
+                        icon: const Icon(Icons.event_busy_rounded),
+                        label: const Text('Cancel future booking'),
                       ),
                     ],
-
-                    const SizedBox(height: 4),
-
-                    SizedBox(
-                      width: double.infinity,
-                      child: CustomButton.outlineIcon(
-                        onPressed: () async {
-                          await showBookingSlipDialog(dialogContext, room);
-                        },
-                        icon: const Icon(Icons.badge_outlined),
-                        label: const Text("Booking slip"),
+                    section('Billing', [
+                      tile(
+                        Icons.add_card_rounded,
+                        'Add billing',
+                        addBilling,
+                        color: CustomColors.available,
+                        tint: CustomColors.availableTint,
                       ),
-                    ),
-
-                    const SizedBox(height: 4),
-
-                    SizedBox(
-                      width: double.infinity,
-                      child: CustomButton.outlineIcon(
-                        onPressed: () {
-                          Navigator.pop(dialogContext, "CHANGE_ROOM");
-                        },
-                        icon: const Icon(Icons.swap_horiz_rounded),
-                        label: const Text("Change room"),
+                      tile(
+                        Icons.payments_rounded,
+                        'Part payment',
+                        addPartPayment,
+                        color: CustomColors.available,
+                        tint: CustomColors.availableTint,
                       ),
-                    ),
-
-                    const SizedBox(height: 4),
-
-                    GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: addGst,
-                      onDoubleTap: room.applyGst ? () => setGst(false) : null,
-                      child: IgnorePointer(
-                        child: SizedBox(
-                          width: double.infinity,
-                          child: CustomButton.outlineIcon(
-                            onPressed: () {},
-                            icon: const Icon(Icons.percent_rounded),
-                            label: Text(
-                              room.applyGst
-                                  ? "GST ${HotelSettingsStore.gstRateLabel()}% ADDED"
-                                        "${room.guestGstNumber.isEmpty ? '' : ' · ${room.guestGstNumber}'}"
-                                  : "ADD GST (${HotelSettingsStore.gstRateLabel()}%)",
-                            ),
-                          ),
-                        ),
+                      tile(
+                        Icons.percent_rounded,
+                        room.applyGst
+                            ? 'GST ${HotelSettingsStore.gstRateLabel()}% added'
+                                  '${room.guestGstNumber.isEmpty ? '' : '\n${room.guestGstNumber}'}'
+                            : 'Add GST (${HotelSettingsStore.gstRateLabel()}%)',
+                        addGst,
+                        onDoubleTap: room.applyGst ? () => setGst(false) : null,
+                        color: CustomColors.cleaning,
+                        tint: CustomColors.cleaningTint,
                       ),
-                    ),
-
-                    const SizedBox(height: 4),
-
-                    SizedBox(
-                      width: double.infinity,
-                      child: CustomButton.outlineIcon(
-                        onPressed: printBillOptions,
-                        icon: const Icon(Icons.print_rounded),
-                        label: const Text("Print bill"),
+                      tile(Icons.receipt_long_rounded, 'View bill', viewBill),
+                      tile(Icons.print_rounded, 'Print bill', printBillOptions),
+                    ]),
+                    section('Stay', [
+                      tile(Icons.more_time_rounded, 'Change days', addDays),
+                      tile(
+                        Icons.history_rounded,
+                        'Change check-in',
+                        changeCheckIn,
                       ),
-                    ),
-
-                    const SizedBox(height: 4),
-
+                      tile(
+                        Icons.swap_horiz_rounded,
+                        'Change room',
+                        () => Navigator.pop(dialogContext, "CHANGE_ROOM"),
+                      ),
+                    ]),
+                    section('Guest', [
+                      tile(
+                        Icons.visibility_rounded,
+                        'View booking',
+                        () => showBookingViewDialog(dialogContext, room),
+                      ),
+                      tile(Icons.edit_note_rounded, 'Edit guest', editGuest),
+                      tile(
+                        Icons.badge_outlined,
+                        'Booking slip',
+                        () => showBookingSlipDialog(dialogContext, room),
+                      ),
+                    ]),
+                    const SizedBox(height: 18),
                     SizedBox(
-                      width: double.infinity,
+                      height: 54,
                       child: CustomButton.icon(
                         onPressed: () {
                           Navigator.pop(dialogContext, "CHECKOUT");
                         },
                         icon: const Icon(Icons.payment_rounded),
-                        label: const Text("CHECKOUT & PAYMENT"),
+                        label: Text("Checkout & collect ₹${balance()}"),
                       ),
                     ),
                   ],
