@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 
 import '../models/room.dart';
 import '../stores/menu_store.dart';
+import '../stores/restaurant_bill_store.dart';
+import 'restaurant_bills_page.dart';
 import '../theme/custom_colors.dart';
 import '../widgets/custom_bottom_sheet.dart';
 import '../widgets/custom_button.dart';
@@ -14,14 +16,18 @@ typedef AddFoodToRoom =
     Future<void> Function(Room room, List<Map<String, dynamic>> food);
 
 /// Restaurant: full screen. Search the menu by code or name, pick food with
-/// quantities, then choose a booked room — the food is added to that room's
-/// bill. "Edit menu" manages categories and items.
+/// quantities, then choose a booked room (food goes on that room's bill) or a
+/// dining table (food goes on the table's own restaurant bill).
+/// "Edit menu" manages categories and items, "Tables" the dining tables and
+/// "Bills" the restaurant bill history.
 Future<void> showRestaurantDialog(
   BuildContext context, {
   required List<Room> Function() bookedRooms,
   required AddFoodToRoom addToRoom,
 }) async {
   await MenuStore.load();
+  await RestaurantTableStore.load();
+  RestaurantBillStore.listen();
   if (!context.mounted) return;
   await Navigator.of(context).push(
     MaterialPageRoute<void>(
@@ -29,6 +35,15 @@ Future<void> showRestaurantDialog(
           _RestaurantPage(bookedRooms: bookedRooms, addToRoom: addToRoom),
     ),
   );
+}
+
+/// Where food is served: a booked room or a dining table.
+class _Target {
+  const _Target.room(Room this.room) : table = null;
+  const _Target.table(String this.table) : room = null;
+  final Room? room;
+  final String? table;
+  String get label => room != null ? 'Room ${room!.roomNumber}' : table!;
 }
 
 class _RestaurantPage extends StatefulWidget {
@@ -185,19 +200,19 @@ class _RestaurantPageState extends State<_RestaurantPage> {
               ),
               CustomButton.icon(
                 onPressed: () => Navigator.pop(sheet, true),
-                icon: const Icon(Icons.meeting_room_rounded),
-                label: const Text('Choose room'),
+                icon: const Icon(Icons.room_service_rounded),
+                label: const Text('Room / table'),
               ),
             ],
           );
         },
       ),
     );
-    if (placed == true && mounted) await _chooseRoom();
+    if (placed == true && mounted) await _serveCart();
   }
 
-  /// Keyboard flow: search → Enter → quantity → Enter → room number → Enter.
-  /// The item goes straight to that room's bill.
+  /// Keyboard flow: search → Enter → quantity → Enter → room number or
+  /// table name → Enter. The item goes straight to that room or table bill.
   Future<void> _quickOrder() async {
     final query = _search.text.trim();
     if (query.isEmpty) return;
@@ -215,7 +230,7 @@ class _RestaurantPageState extends State<_RestaurantPage> {
     await _orderItem(item);
   }
 
-  /// One item: ask quantity, then room; add it to that room's bill.
+  /// One item: ask quantity, then room or table; add it to that bill.
   /// Used by Enter in search (web) and by tapping an item card (phone).
   Future<void> _orderItem(MenuItem item) async {
     final qty = await _askQuantity(item);
@@ -223,22 +238,15 @@ class _RestaurantPageState extends State<_RestaurantPage> {
       if (kIsWeb) _searchFocus.requestFocus();
       return;
     }
-    final room = await _askRoomNumber(item.price * qty);
-    if (room == null || !mounted) {
+    final target = await _askTarget(item.price * qty);
+    if (target == null || !mounted) {
       if (kIsWeb) _searchFocus.requestFocus();
       return;
     }
-    try {
-      await widget.addToRoom(room, [
-        _foodEntry(item, qty, DateTime.now().toIso8601String()),
-      ]);
-    } catch (e) {
-      _snack('Could not add food: $e');
-      return;
-    }
+    if (!await _serve(target, {item.code: qty})) return;
     if (!mounted) return;
     _snack(
-      '${item.name} × $qty (₹${item.price * qty}) added to Room ${room.roomNumber}.',
+      '${item.name} × $qty (₹${item.price * qty}) added to ${target.label}.',
     );
     setState(_search.clear);
     if (kIsWeb) _searchFocus.requestFocus();
@@ -307,36 +315,86 @@ class _RestaurantPageState extends State<_RestaurantPage> {
     );
   }
 
-  Future<Room?> _askRoomNumber(int amount) {
+  /// Adds the food to the room bill or to the table's restaurant bill.
+  Future<bool> _serve(_Target target, Map<int, int> cart) async {
+    try {
+      if (target.room != null) {
+        final now = DateTime.now().toIso8601String();
+        await widget.addToRoom(target.room!, [
+          for (final e in cart.entries)
+            if (_item(e.key) case final item?) _foodEntry(item, e.value, now),
+        ]);
+      } else {
+        await RestaurantBillStore.addToTable(target.table!, [
+          for (final e in cart.entries)
+            if (_item(e.key) case final item?)
+              RestaurantBillItem(
+                code: item.code,
+                name: item.name,
+                rate: item.price,
+                quantity: e.value,
+              ),
+        ]);
+      }
+      return true;
+    } catch (e) {
+      _snack('Could not add food: $e');
+      return false;
+    }
+  }
+
+  /// Ask where to serve: type a room number or table name and press Enter,
+  /// or tap a room / table.
+  Future<_Target?> _askTarget(int amount) {
     final rooms = widget.bookedRooms()
       ..sort((a, b) => a.roomNumber.compareTo(b.roomNumber));
-    if (rooms.isEmpty) {
-      _snack('No room is booked right now.');
+    final tables = RestaurantTableStore.tables;
+    if (rooms.isEmpty && tables.isEmpty) {
+      _snack('No room is booked and no table is added. Add tables first.');
       return Future.value(null);
     }
     final controller = TextEditingController();
     String? error;
-    return showCustomBottomSheet<Room>(
+    return showCustomBottomSheet<_Target>(
       context: context,
       builder: (sheet) => StatefulBuilder(
         builder: (context, setSheet) {
           void done() {
-            final n = int.tryParse(controller.text.trim());
+            final text = controller.text.trim();
+            for (final t in tables) {
+              if (t.toLowerCase() == text.toLowerCase()) {
+                Navigator.pop(sheet, _Target.table(t));
+                return;
+              }
+            }
+            final n = int.tryParse(text);
             for (final r in rooms) {
               if (r.roomNumber == n) {
-                Navigator.pop(sheet, r);
+                Navigator.pop(sheet, _Target.room(r));
                 return;
               }
             }
             setSheet(
-              () => error = controller.text.trim().isEmpty
-                  ? 'Type a room number.'
-                  : 'Room ${controller.text.trim()} is not booked.',
+              () => error = text.isEmpty
+                  ? 'Type a room number or table name.'
+                  : '"$text" is not a booked room or a table.',
             );
           }
 
+          Widget heading(String text) => Padding(
+            padding: const EdgeInsets.only(top: 6, bottom: 8),
+            child: Text(
+              text,
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: CustomColors.muted,
+              ),
+            ),
+          );
+
           return CustomDialog(
-            title: Text('Add ₹$amount to which room?'),
+            title: Text('Serve ₹$amount to?'),
             notice: error == null
                 ? null
                 : Text(
@@ -344,42 +402,60 @@ class _RestaurantPageState extends State<_RestaurantPage> {
                     style: const TextStyle(color: CustomColors.error),
                   ),
             content: SizedBox(
-              width: 460,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  CustomTextField(
-                    controller: controller,
-                    autofocus: true,
-                    label: 'Room number — press Enter',
-                    icon: Icons.meeting_room_rounded,
-                    keyboardType: TextInputType.number,
-                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                    textInputAction: TextInputAction.done,
-                    onSubmitted: (_) => done(),
-                  ),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final r in rooms)
-                        ActionChip(
-                          backgroundColor: CustomColors.bookedTint,
-                          side: BorderSide.none,
-                          label: Text(
-                            '${r.roomNumber} · '
-                            '${r.guestName.trim().isEmpty ? '-' : r.guestName}',
-                            style: const TextStyle(
-                              color: CustomColors.booked,
-                              fontWeight: FontWeight.w600,
+              width: 520,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    CustomTextField(
+                      controller: controller,
+                      autofocus: kIsWeb,
+                      label: 'Room number or table — press Enter',
+                      icon: Icons.room_service_rounded,
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => done(),
+                    ),
+                    if (tables.isNotEmpty) ...[
+                      heading('Dining tables · separate restaurant bill'),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final t in tables)
+                            _tableChip(
+                              t,
+                              () => Navigator.pop(sheet, _Target.table(t)),
                             ),
-                          ),
-                          onPressed: () => Navigator.pop(sheet, r),
-                        ),
+                        ],
+                      ),
                     ],
-                  ),
-                ],
+                    if (rooms.isNotEmpty) ...[
+                      heading('Rooms · added to the room bill'),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final r in rooms)
+                            ActionChip(
+                              backgroundColor: CustomColors.bookedTint,
+                              side: BorderSide.none,
+                              label: Text(
+                                '${r.roomNumber} · '
+                                '${r.guestName.trim().isEmpty ? '-' : r.guestName}',
+                                style: const TextStyle(
+                                  color: CustomColors.booked,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              onPressed: () =>
+                                  Navigator.pop(sheet, _Target.room(r)),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
               ),
             ),
             actions: [
@@ -390,7 +466,7 @@ class _RestaurantPageState extends State<_RestaurantPage> {
               CustomButton.icon(
                 onPressed: done,
                 icon: const Icon(Icons.check_rounded),
-                label: const Text('Add to room'),
+                label: const Text('Add'),
               ),
             ],
           );
@@ -399,89 +475,62 @@ class _RestaurantPageState extends State<_RestaurantPage> {
     );
   }
 
-  Future<void> _chooseRoom() async {
-    final rooms = widget.bookedRooms()
-      ..sort((a, b) => a.roomNumber.compareTo(b.roomNumber));
-    if (rooms.isEmpty) {
-      _snack('No room is booked right now.');
-      return;
-    }
-    final total = _total;
-    final room = await showCustomBottomSheet<Room>(
-      context: context,
-      builder: (sheet) => CustomDialog(
-        title: Text('Add ₹$total to which room?'),
-        content: SizedBox(
-          width: 520,
-          child: Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              for (final r in rooms)
-                SizedBox(
-                  width: 150,
-                  child: Material(
-                    color: CustomColors.bookedTint,
-                    borderRadius: BorderRadius.circular(16),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(16),
-                      onTap: () => Navigator.pop(sheet, r),
-                      child: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Room ${r.roomNumber}',
-                              style: const TextStyle(
-                                fontSize: 17,
-                                fontWeight: FontWeight.w800,
-                                color: CustomColors.booked,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              r.guestName.trim().isEmpty ? '-' : r.guestName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 12),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
+  /// A table chip: amber with the running amount when the table has an open
+  /// bill, plain when it is free.
+  Widget _tableChip(String table, VoidCallback onTap) {
+    final open = RestaurantBillStore.openBillFor(table);
+    return ActionChip(
+      avatar: Icon(
+        Icons.table_restaurant_rounded,
+        size: 18,
+        color: open == null ? CustomColors.available : CustomColors.cleaning,
+      ),
+      backgroundColor: open == null
+          ? CustomColors.availableTint
+          : CustomColors.cleaningTint,
+      side: BorderSide.none,
+      label: Text(
+        open == null ? table : '$table · ₹${open.total}',
+        style: TextStyle(
+          color: open == null ? CustomColors.available : CustomColors.cleaning,
+          fontWeight: FontWeight.w700,
         ),
       ),
+      onPressed: onTap,
     );
-    if (room == null || !mounted) return;
-    final now = DateTime.now().toIso8601String();
-    final food = <Map<String, dynamic>>[
-      for (final e in _cart.entries)
-        if (_item(e.key) case final item?)
-          {
-            'name': item.name,
-            'rate': item.price,
-            'quantity': e.value,
-            'amount': item.price * e.value,
-            'type': 'food',
-            'code': item.code,
-            'addedAt': now,
-          },
-    ];
-    try {
-      await widget.addToRoom(room, food);
-    } catch (e) {
-      _snack('Could not add food: $e');
-      return;
-    }
+  }
+
+  Future<void> _serveCart() async {
+    final total = _total;
+    final target = await _askTarget(total);
+    if (target == null || !mounted) return;
+    if (!await _serve(target, Map.of(_cart))) return;
     if (!mounted) return;
     setState(_cart.clear);
-    _snack('₹$total food added to Room ${room.roomNumber} bill.');
+    _snack('₹$total food added to ${target.label}.');
   }
+
+  void _openTable(String table) {
+    final open = RestaurantBillStore.openBillFor(table);
+    if (open == null) {
+      _snack('$table is free. Pick food and choose $table to start its bill.');
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => RestaurantBillPage(billId: open.id)),
+    );
+  }
+
+  Future<void> _openTables() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const RestaurantTablesPage()),
+    );
+    if (mounted) setState(() {});
+  }
+
+  void _openBills() => Navigator.of(context).push(
+    MaterialPageRoute<void>(builder: (_) => const RestaurantBillsHistoryPage()),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -504,6 +553,16 @@ class _RestaurantPageState extends State<_RestaurantPage> {
           style: TextStyle(fontWeight: FontWeight.w700),
         ),
         actions: [
+          IconButton(
+            tooltip: 'Restaurant bills',
+            onPressed: _openBills,
+            icon: const Icon(Icons.receipt_long_rounded),
+          ),
+          IconButton(
+            tooltip: 'Dining tables',
+            onPressed: _openTables,
+            icon: const Icon(Icons.table_restaurant_rounded),
+          ),
           TextButton.icon(
             onPressed: _openMenuEditor,
             icon: const Icon(Icons.edit_note_rounded),
@@ -533,6 +592,27 @@ class _RestaurantPageState extends State<_RestaurantPage> {
                   onSubmitted: (_) => _quickOrder(),
                 ),
               ),
+              if (query.isEmpty && RestaurantTableStore.tables.isNotEmpty)
+                ValueListenableBuilder<List<RestaurantBill>>(
+                  valueListenable: RestaurantBillStore.bills,
+                  builder: (context, _, __) => SizedBox(
+                    height: 46,
+                    child: ListView.separated(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      scrollDirection: Axis.horizontal,
+                      itemCount: RestaurantTableStore.tables.length,
+                      separatorBuilder: (_, __) => const SizedBox(width: 8),
+                      itemBuilder: (_, i) {
+                        final t = RestaurantTableStore.tables[i];
+                        return Center(
+                          child: _tableChip(t, () => _openTable(t)),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              if (query.isEmpty && RestaurantTableStore.tables.isNotEmpty)
+                const SizedBox(height: 8),
               if (query.isEmpty && MenuStore.categories.isNotEmpty)
                 SizedBox(
                   height: 46,
@@ -648,7 +728,7 @@ class _RestaurantPageState extends State<_RestaurantPage> {
                               ),
                               const Spacer(),
                               const Text(
-                                'Add to room',
+                                'Room / table',
                                 style: TextStyle(
                                   color: CustomColors.onButton,
                                   fontWeight: FontWeight.w700,

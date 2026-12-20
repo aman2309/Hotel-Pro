@@ -231,6 +231,15 @@ service cloud.firestore {
         )));
         allow delete: if isBusinessOwner(businessId) && settingId != 'license';
       }
+      // Restaurant bills for dining tables (room food goes on the room bill).
+      match /restaurantBills/{billId} {
+        allow read: if canReadBusiness(businessId);
+        allow create, update: if isLicensedOwner(businessId)
+          && request.resource.data.schemaVersion == 3
+          && request.resource.data.items is list
+          && request.resource.data.items.size() <= 300;
+        allow delete: if isLicensedOwner(businessId);
+      }
       match /closedRooms/{recordId} {
         allow read: if canReadBusiness(businessId);
         allow create, update: if isLicensedOwner(businessId) && request.resource.data.schemaVersion == 3;
