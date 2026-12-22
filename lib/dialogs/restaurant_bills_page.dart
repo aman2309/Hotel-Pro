@@ -777,7 +777,10 @@ class _RestaurantBillPageState extends State<RestaurantBillPage> {
           if (b.discount > 0) row('Discount', '- ₹${b.discount}'),
           if (b.service > 0)
             row('Service charge ${_gstLabel(b.serviceRate)}%', '₹${b.service}'),
-          if (b.gst > 0) row('GST ${_gstLabel(b.gstRate)}%', '₹${b.gst}'),
+          if (b.gst > 0) ...[
+            row('CGST ${_gstLabel(b.gstRate / 2)}%', '₹${(b.gst / 2).toStringAsFixed(2)}'),
+            row('SGST ${_gstLabel(b.gstRate / 2)}%', '₹${(b.gst / 2).toStringAsFixed(2)}'),
+          ],
           const Divider(height: 18),
           row('Total', '₹${b.total}', big: true),
         ],

@@ -100,6 +100,9 @@ Color _colorOf(String platform) {
           _palette.length];
 }
 
+String _pctText(double v) =>
+    v == v.roundToDouble() ? '${v.toInt()}' : '$v';
+
 class _OtaBookingsPage extends StatefulWidget {
   const _OtaBookingsPage();
 
@@ -144,13 +147,134 @@ class _OtaBookingsPageState extends State<_OtaBookingsPage> {
   }
 
   Future<void> _addPlatform() async {
-    final name = await showDialog<String>(
+    final added = await showDialog<(String, double)>(
       context: context,
       builder: (_) => const _AddPlatformDialog(),
     );
-    if (name == null || name.trim().isEmpty) return;
+    if (added == null || added.$1.trim().isEmpty) return;
+    final name = added.$1.trim();
     await OtaStore.addPlatform(name);
-    if (mounted) setState(() => _filter = name.trim());
+    if (added.$2 > 0) await OtaStore.setCommission(name, added.$2);
+    if (mounted) setState(() => _filter = name);
+  }
+
+  /// All OTAs with their commission %: add, edit, remove.
+  Future<void> _manageOtas() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (_) => StatefulBuilder(
+        builder: (sheet, refresh) => SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(sheet).size.height * .75,
+            ),
+            child: ListView(
+              shrinkWrap: true,
+              padding: const EdgeInsets.fromLTRB(8, 0, 8, 16),
+              children: [
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(12, 0, 12, 8),
+                  child: Text(
+                    'Your OTAs',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                  ),
+                ),
+                if (OtaStore.platforms.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.all(12),
+                    child: Text(
+                      'No OTA added yet.',
+                      style: TextStyle(color: CustomColors.muted),
+                    ),
+                  ),
+                for (final p in List<String>.of(OtaStore.platforms))
+                  ListTile(
+                    leading: CircleAvatar(
+                      radius: 8,
+                      backgroundColor: _colorOf(p),
+                    ),
+                    title: Text(
+                      p,
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    subtitle: Text(
+                      OtaStore.commissionPct[p] == null
+                          ? 'No commission set'
+                          : 'Commission ${_pctText(OtaStore.commissionPct[p]!)}%',
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: 'Edit',
+                          icon: const Icon(Icons.edit_outlined),
+                          onPressed: () async {
+                            await _platformMenu(p);
+                            refresh(() {});
+                          },
+                        ),
+                        IconButton(
+                          tooltip: 'Delete',
+                          icon: const Icon(
+                            Icons.delete_outline_rounded,
+                            color: CustomColors.error,
+                          ),
+                          onPressed: () async {
+                            await _removePlatform(p);
+                            refresh(() {});
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                  child: OutlinedButton.icon(
+                    onPressed: () async {
+                      await _addPlatform();
+                      refresh(() {});
+                    },
+                    icon: const Icon(Icons.add_rounded),
+                    label: const Text('Add OTA'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _removePlatform(String platform) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (d) => AlertDialog(
+        title: Text('Delete $platform?'),
+        content: const Text(
+          'It is removed from your OTA list. Its old bookings stay.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(d, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: CustomColors.error),
+            onPressed: () => Navigator.pop(d, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await OtaStore.removePlatform(platform);
+    if (mounted) {
+      setState(() => _filter = _filter == platform ? null : _filter);
+    }
   }
 
   Future<void> _platformMenu(String platform) async {
@@ -181,7 +305,7 @@ class _OtaBookingsPageState extends State<_OtaBookingsPage> {
                 Icons.delete_outline_rounded,
                 color: CustomColors.error,
               ),
-              title: Text('Remove $platform'),
+              title: Text('Delete $platform'),
               subtitle: const Text('Old bookings stay in the list'),
               onTap: () => Navigator.pop(sheet, 'remove'),
             ),
@@ -191,14 +315,13 @@ class _OtaBookingsPageState extends State<_OtaBookingsPage> {
     );
     if (!mounted || action == null) return;
     if (action == 'remove') {
-      await OtaStore.removePlatform(platform);
-      if (mounted) setState(() => _filter = null);
+      await _removePlatform(platform);
       return;
     }
     if (action == 'commission') {
       final current = OtaStore.commissionPct[platform];
       final pc = TextEditingController(
-        text: current == null ? '' : '$current'.replaceAll(RegExp(r'\.0$'), ''),
+        text: current == null ? '' : _pctText(current),
       );
       final value = await showDialog<String>(
         context: context,
@@ -322,6 +445,15 @@ class _OtaBookingsPageState extends State<_OtaBookingsPage> {
         ),
         backgroundColor: CustomColors.background,
         surfaceTintColor: CustomColors.transparent,
+        actions: [
+          if (!_loading)
+            TextButton.icon(
+              onPressed: _manageOtas,
+              icon: const Icon(Icons.tune_rounded),
+              label: const Text('Manage OTAs'),
+            ),
+          const SizedBox(width: 8),
+        ],
       ),
       floatingActionButton: _loading || _view == 1
           ? null
@@ -753,12 +885,19 @@ class _AddPlatformDialog extends StatefulWidget {
 
 class _AddPlatformDialogState extends State<_AddPlatformDialog> {
   final _name = TextEditingController();
+  final _pct = TextEditingController();
 
   @override
   void dispose() {
     _name.dispose();
+    _pct.dispose();
     super.dispose();
   }
+
+  void _done() => Navigator.pop(
+    context,
+    (_name.text.trim(), (double.tryParse(_pct.text.trim()) ?? 0).clamp(0, 100).toDouble()),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -784,9 +923,10 @@ class _AddPlatformDialogState extends State<_AddPlatformDialog> {
                 runSpacing: 8,
                 children: [
                   for (final s in left)
-                    ActionChip(
+                    ChoiceChip(
                       label: Text(s),
-                      onPressed: () => Navigator.pop(context, s),
+                      selected: _name.text.trim() == s,
+                      onSelected: (_) => setState(() => _name.text = s),
                     ),
                 ],
               ),
@@ -795,9 +935,21 @@ class _AddPlatformDialogState extends State<_AddPlatformDialog> {
             TextField(
               controller: _name,
               textCapitalization: TextCapitalization.words,
-              onSubmitted: (v) => Navigator.pop(context, v),
+              onChanged: (_) => setState(() {}),
               decoration: const InputDecoration(
                 labelText: 'OTA name',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _pct,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              onSubmitted: (_) => _done(),
+              decoration: const InputDecoration(
+                labelText: 'Commission %',
+                suffixText: '%',
+                helperText: 'Filled in its bookings automatically',
                 border: OutlineInputBorder(),
               ),
             ),
@@ -810,7 +962,7 @@ class _AddPlatformDialogState extends State<_AddPlatformDialog> {
           child: const Text('Cancel'),
         ),
         FilledButton(
-          onPressed: () => Navigator.pop(context, _name.text),
+          onPressed: _name.text.trim().isEmpty ? null : _done,
           child: const Text('Add'),
         ),
       ],
@@ -1200,6 +1352,8 @@ typedef OtaRow = ({
   int nights,
   int amount,
   int commission,
+  int toReceive,
+  int received,
 });
 
 /// Bookings, nights, amount, commission and earning per OTA for check-ins
@@ -1228,15 +1382,16 @@ class OtaStats {
 
   static OtaStats of(DateTime? from, DateTime? to) {
     final map = <String, List<int>>{
-      for (final p in OtaStore.platforms) p: [0, 0, 0, 0],
+      for (final p in OtaStore.platforms) p: [0, 0, 0, 0, 0, 0],
     };
     for (final b in OtaStore.bookings) {
       if (!_inRange(b, from, to)) continue;
-      final r = map.putIfAbsent(b.platform, () => [0, 0, 0, 0]);
+      final r = map.putIfAbsent(b.platform, () => [0, 0, 0, 0, 0, 0]);
       r[0]++;
       r[1] += b.days;
       r[2] += b.amount;
       r[3] += b.commission;
+      r[b.received ? 5 : 4] += b.earning;
     }
     var toReceive = 0;
     var received = 0;
@@ -1256,6 +1411,8 @@ class OtaStats {
           nights: e.value[1],
           amount: e.value[2],
           commission: e.value[3],
+          toReceive: e.value[4],
+          received: e.value[5],
         ),
     ]..sort((a, b) => (b.amount - b.commission).compareTo(a.amount - a.commission));
     return OtaStats(rows)
@@ -1352,63 +1509,107 @@ class OtaEarningCard extends StatelessWidget {
                 style: TextStyle(fontSize: 12.5, color: CustomColors.muted),
               ),
             ),
-          for (final r in rows)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        width: 10,
-                        height: 10,
-                        decoration: BoxDecoration(
-                          color: _colorOf(r.platform),
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          r.platform,
-                          style: const TextStyle(fontWeight: FontWeight.w700),
-                        ),
-                      ),
-                      Text(
-                        _money(r.amount - r.commission),
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w800,
-                          color: CustomColors.available,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    '${r.bookings} ${r.bookings == 1 ? 'booking' : 'bookings'} · '
-                    '${r.nights}N · amount ${_money(r.amount)} · '
-                    'commission ${_money(r.commission)}',
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      color: CustomColors.muted,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(4),
-                    child: LinearProgressIndicator(
-                      value: top <= 0
-                          ? 0
-                          : ((r.amount - r.commission) / top).clamp(0, 1).toDouble(),
-                      minHeight: 7,
-                      backgroundColor: CustomColors.border,
-                      color: _colorOf(r.platform),
-                    ),
-                  ),
-                ],
-              ),
+          for (final r in rows) _OtaRowCard(row: r, top: top),
+        ],
+      ),
+    );
+  }
+}
+
+/// One OTA: bookings, amount, its commission, our share, still to come.
+class _OtaRowCard extends StatelessWidget {
+  const _OtaRowCard({required this.row, required this.top});
+  final OtaRow row;
+  final int top;
+
+  @override
+  Widget build(BuildContext context) {
+    final r = row;
+    final color = _colorOf(r.platform);
+    Widget cell(String label, int value, Color? c) => Expanded(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              _money(value),
+              style: TextStyle(fontWeight: FontWeight.w800, color: c),
             ),
+          ),
+          Text(
+            label,
+            style: const TextStyle(fontSize: 11, color: CustomColors.muted),
+          ),
+        ],
+      ),
+    );
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: .06),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: color.withValues(alpha: .35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 10,
+                height: 10,
+                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  r.platform,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 15,
+                  ),
+                ),
+              ),
+              Text(
+                '${r.bookings} ${r.bookings == 1 ? 'booking' : 'bookings'} · ${r.nights}N',
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: CustomColors.muted,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              cell('Booking amount', r.amount, null),
+              cell('${r.platform} commission', r.commission, CustomColors.error),
+              cell('Our share', r.amount - r.commission, CustomColors.available),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              cell('To receive', r.toReceive, CustomColors.cleaning),
+              cell('Received', r.received, CustomColors.available),
+              const Expanded(child: SizedBox()),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              value: top <= 0
+                  ? 0
+                  : ((r.amount - r.commission) / top).clamp(0, 1).toDouble(),
+              minHeight: 6,
+              backgroundColor: CustomColors.border,
+              color: color,
+            ),
+          ),
         ],
       ),
     );
