@@ -541,6 +541,7 @@ class _OtaBookingsPageState extends State<_OtaBookingsPage> {
     booking: b,
     onEdit: () => _edit(b),
     onDelete: () => _deleteBooking(b),
+    onChanged: () => setState(() {}),
   );
 }
 
@@ -551,10 +552,14 @@ class OtaBookingCard extends StatelessWidget {
     required this.booking,
     required this.onEdit,
     required this.onDelete,
+    this.onChanged,
   });
   final OtaBooking booking;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
+
+  /// Called after the payout is marked received / pending.
+  final VoidCallback? onChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -677,6 +682,35 @@ class OtaBookingCard extends StatelessWidget {
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
+                  if (b.earning != 0)
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton.icon(
+                          onPressed: () async {
+                            await OtaStore.setReceived(b.id, !b.received);
+                            onChanged?.call();
+                          },
+                          style: TextButton.styleFrom(
+                            foregroundColor: b.received
+                                ? CustomColors.available
+                                : CustomColors.cleaning,
+                          ),
+                          icon: Icon(
+                            b.received
+                                ? Icons.check_circle_rounded
+                                : Icons.hourglass_top_rounded,
+                            size: 18,
+                          ),
+                          label: Text(
+                            b.received
+                                ? 'Received ${_money(b.earning)}'
+                                : 'To receive ${_money(b.earning)}',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                    ),
                   TextButton.icon(
                     onPressed: () => onEdit(),
                     icon: const Icon(Icons.edit_outlined, size: 18),
@@ -903,6 +937,8 @@ class _BookingFormState extends State<_BookingForm> {
       amount: int.tryParse(_amount.text.trim()) ?? 0,
       commission: int.tryParse(_commission.text.trim()) ?? 0,
       notes: _notes.text.trim(),
+      received: widget.booking?.received ?? false,
+      fromRoom: widget.booking?.fromRoom ?? false,
     );
     await OtaStore.saveBooking(booking);
     if (mounted) Navigator.pop(context, true);
@@ -1179,6 +1215,10 @@ class OtaStats {
   int get earning => amount - commission;
   int get perNight => nights == 0 ? 0 : (earning / nights).round();
 
+  /// OTA payouts still to come to the hotel, and already received.
+  int toReceive = 0;
+  int received = 0;
+
   static bool _inRange(OtaBooking b, DateTime? from, DateTime? to) {
     final day = DateUtils.dateOnly(b.checkIn);
     if (from != null && day.isBefore(DateUtils.dateOnly(from))) return false;
@@ -1198,6 +1238,16 @@ class OtaStats {
       r[2] += b.amount;
       r[3] += b.commission;
     }
+    var toReceive = 0;
+    var received = 0;
+    for (final b in OtaStore.bookings) {
+      if (!_inRange(b, from, to)) continue;
+      if (b.received) {
+        received += b.earning;
+      } else {
+        toReceive += b.earning;
+      }
+    }
     final rows = <OtaRow>[
       for (final e in map.entries)
         (
@@ -1208,7 +1258,9 @@ class OtaStats {
           commission: e.value[3],
         ),
     ]..sort((a, b) => (b.amount - b.commission).compareTo(a.amount - a.commission));
-    return OtaStats(rows);
+    return OtaStats(rows)
+      ..toReceive = toReceive
+      ..received = received;
   }
 
   /// Earning per month for the last [count] months, oldest first.
@@ -1268,6 +1320,28 @@ class OtaEarningCard extends StatelessWidget {
                 color: CustomColors.available,
               ),
             ],
+          ),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+            decoration: BoxDecoration(
+              color: CustomColors.cleaningTint.withValues(alpha: .5),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              children: [
+                _OtaNumber(
+                  _money(stats.toReceive),
+                  'To receive from OTA',
+                  color: CustomColors.cleaning,
+                ),
+                _OtaNumber(
+                  _money(stats.received),
+                  'Received from OTA',
+                  color: CustomColors.available,
+                ),
+              ],
+            ),
           ),
           const Divider(height: 24),
           if (rows.isEmpty)

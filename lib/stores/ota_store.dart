@@ -19,6 +19,8 @@ class OtaBooking {
     this.amount = 0,
     this.commission = 0,
     this.notes = '',
+    this.received = false,
+    this.fromRoom = false,
   });
 
   final String id;
@@ -36,6 +38,13 @@ class OtaBooking {
   int commission;
   String notes;
 
+  /// True once the OTA has paid the hotel its share ([earning]).
+  bool received;
+
+  /// Made from Book room (source = this OTA), not added by hand.
+  bool fromRoom;
+
+  /// What the OTA pays the hotel: guest paid to OTA − commission.
   int get earning => amount - commission;
 
   DateTime get checkOut => checkIn.add(Duration(days: days < 1 ? 1 : days));
@@ -52,6 +61,8 @@ class OtaBooking {
     'amount': amount,
     'commission': commission,
     'notes': notes,
+    'received': received,
+    'fromRoom': fromRoom,
   };
 
   static OtaBooking? fromJson(Map<String, dynamic> j) {
@@ -70,6 +81,8 @@ class OtaBooking {
       amount: n('amount', 0),
       commission: n('commission', 0),
       notes: '${j['notes'] ?? ''}',
+      received: j['received'] == true,
+      fromRoom: j['fromRoom'] == true,
     );
   }
 }
@@ -196,6 +209,14 @@ class OtaStore {
 
   static Future<void> deleteBooking(String id) async {
     bookings.removeWhere((b) => b.id == id);
+    await _save();
+  }
+
+  /// Marks the OTA payout of a booking as received (or not yet).
+  static Future<void> setReceived(String id, bool received) async {
+    for (final b in bookings) {
+      if (b.id == id) b.received = received;
+    }
     await _save();
   }
 

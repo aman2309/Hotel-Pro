@@ -701,6 +701,7 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
                     await refresh();
                   }
                 },
+                onChanged: () => setState(() {}),
               ),
           ],
         );

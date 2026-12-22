@@ -20,6 +20,7 @@ import '../services/hotel_photo_upload_debug.dart';
 import '../services/id_card_ocr.dart';
 import '../stores/customer_store.dart';
 import '../stores/hotel_settings_store.dart';
+import '../stores/ota_store.dart';
 import '../widgets/membership_expired_dialog.dart';
 
 Future<bool?> showBookingDialog(
@@ -109,6 +110,32 @@ Future<bool?> showBookingDialog(
     }
   }
 
+  // Booking source: null = direct, else the OTA the booking came from.
+  // For an OTA, "Advance" is what the guest paid the OTA; the OTA pays the
+  // hotel (paid − commission) later.
+  String? otaSource;
+  final otaCommissionController = TextEditingController();
+  final otaPayoutController = TextEditingController();
+  final otaRefController = TextEditingController();
+  bool otaCommissionTyped = false;
+  bool otaPayoutTyped = false;
+  int otaInt(TextEditingController c) => int.tryParse(c.text.trim()) ?? 0;
+  void recalcOta() {
+    if (otaSource == null) return;
+    final paid = otaInt(advanceController);
+    if (!otaCommissionTyped && !otaPayoutTyped) {
+      final pct = OtaStore.commissionPct[otaSource] ?? 0;
+      final commission = (paid * pct / 100).round();
+      otaCommissionController.text = commission == 0 ? '' : '$commission';
+    }
+    if (otaPayoutTyped) {
+      otaCommissionController.text =
+          '${paid - otaInt(otaPayoutController)}';
+    } else {
+      otaPayoutController.text = '${paid - otaInt(otaCommissionController)}';
+    }
+  }
+
   String idFrontPhoto = "";
   String idBackPhoto = "";
 
@@ -126,6 +153,11 @@ Future<bool?> showBookingDialog(
   StateSetter? refreshForm;
   BuildContext? formContext;
   bool formClosed = false;
+  if (OtaStore.platforms.isEmpty) {
+    OtaStore.load().then((_) {
+      if (!formClosed) refreshForm?.call(() {});
+    });
+  }
   int savedLookupGeneration = 0;
   // Saved-guest lookups finish after a network call. They change the form
   // state and bump this, which rebuilds the form whatever context it has now,
@@ -767,7 +799,10 @@ Future<bool?> showBookingDialog(
                 room.checkoutTime = null;
                 room.days = days;
                 room.advance = advance;
-                room.paymentMode = paymentMode;
+                // Paid to the OTA: counted as "OYO / Online" in reports.
+                room.paymentMode = otaSource != null
+                    ? "OYO / Online"
+                    : paymentMode;
                 room.charges = [];
                 room.partPayments = [];
                 room.extraGuests = extraGuests;
@@ -866,6 +901,29 @@ Future<bool?> showBookingDialog(
                   await saveBooking(room);
                 } else {
                   sourceRoom.copyFrom(room);
+                }
+                // OTA stay: keep an OTA record so OTA reports show what the
+                // OTA owes the hotel. The booking is already saved.
+                if (!future && otaSource != null) {
+                  try {
+                    final paid = advance;
+                    await OtaStore.saveBooking(
+                      OtaBooking(
+                        id: OtaStore.newId(),
+                        platform: otaSource!,
+                        guestName: guestName,
+                        checkIn: dateOnly(room.bookingTime ?? DateTime.now()),
+                        days: days,
+                        bookingRef: otaRefController.text.trim(),
+                        rooms: '${room.roomNumber}',
+                        guests: 1 + extraGuests.length,
+                        amount: paid,
+                        commission: paid - otaInt(otaPayoutController),
+                        notes: 'Booked in Room ${room.roomNumber}',
+                        fromRoom: true,
+                      ),
+                    );
+                  } catch (_) {}
                 }
                 if (dialogContext.mounted) {
                   Navigator.pop(dialogContext, true);
@@ -1536,9 +1594,53 @@ Future<bool?> showBookingDialog(
 
                           const CustomSectionTitle('Rent & payment'),
 
+                          if (!futureMode() &&
+                              OtaStore.platforms.isNotEmpty) ...[
+                            const Padding(
+                              padding: EdgeInsets.only(left: 2, bottom: 8),
+                              child: Text(
+                                'Booking from',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: CustomColors.muted,
+                                ),
+                              ),
+                            ),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                for (final source in [
+                                  null,
+                                  ...OtaStore.platforms,
+                                ])
+                                  ChoiceChip(
+                                    showCheckmark: false,
+                                    selected: otaSource == source,
+                                    selectedColor: CustomColors.primary,
+                                    labelStyle: TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      color: otaSource == source
+                                          ? Colors.white
+                                          : CustomColors.text,
+                                    ),
+                                    label: Text(source ?? 'Direct'),
+                                    onSelected: (_) => updateBookingForm(() {
+                                      otaSource = source;
+                                      otaCommissionTyped = false;
+                                      otaPayoutTyped = false;
+                                      recalcOta();
+                                    }),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 16),
+                          ],
+
                           CustomTextField(
                             controller: rentController,
                             focusNode: rentFocus,
+                            onChanged: (_) => updateBookingForm(() {}),
                             keyboardType: TextInputType.number,
                             textInputAction: TextInputAction.next,
                             decoration: const InputDecoration(
@@ -1570,17 +1672,106 @@ Future<bool?> showBookingDialog(
                             focusNode: advanceFocus,
                             keyboardType: TextInputType.number,
                             textInputAction: TextInputAction.next,
-                            decoration: const InputDecoration(
-                              labelText: "Advance Payment",
-                              prefixIcon: Icon(Icons.payments_rounded),
+                            onChanged: (_) => updateBookingForm(recalcOta),
+                            decoration: InputDecoration(
+                              labelText: otaSource == null
+                                  ? "Advance Payment"
+                                  : "Guest paid to $otaSource (advance)",
+                              prefixIcon: const Icon(Icons.payments_rounded),
                             ),
                             onSubmitted: (value) {
                               paymentFocus.requestFocus();
                             },
                           ),
 
+                          if (otaSource != null && !futureMode()) ...[
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: CustomTextField(
+                                    controller: otaCommissionController,
+                                    keyboardType: TextInputType.number,
+                                    inputFormatters: [
+                                      FilteringTextInputFormatter.digitsOnly,
+                                    ],
+                                    onChanged: (_) => updateBookingForm(() {
+                                      otaCommissionTyped = true;
+                                      otaPayoutTyped = false;
+                                      recalcOta();
+                                    }),
+                                    decoration: InputDecoration(
+                                      labelText: '$otaSource commission ₹',
+                                      prefixIcon: const Icon(
+                                        Icons.percent_rounded,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: CustomTextField(
+                                    controller: otaPayoutController,
+                                    keyboardType: TextInputType.number,
+                                    inputFormatters: [
+                                      FilteringTextInputFormatter.allow(
+                                        RegExp(r'[0-9-]'),
+                                      ),
+                                    ],
+                                    onChanged: (_) => updateBookingForm(() {
+                                      otaPayoutTyped = true;
+                                      recalcOta();
+                                    }),
+                                    decoration: InputDecoration(
+                                      labelText: '$otaSource will pay us ₹',
+                                      prefixIcon: const Icon(
+                                        Icons.account_balance_wallet_rounded,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            CustomTextField(
+                              controller: otaRefController,
+                              textInputAction: TextInputAction.next,
+                              decoration: InputDecoration(
+                                labelText: '$otaSource booking ID (optional)',
+                                prefixIcon: const Icon(Icons.tag_rounded),
+                              ),
+                            ),
+                            Builder(
+                              builder: (_) {
+                                final rent = int.tryParse(
+                                      rentController.text.trim(),
+                                    ) ??
+                                    0;
+                                final atHotel =
+                                    rent * stayDays() -
+                                    otaInt(advanceController);
+                                return Container(
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color: CustomColors.availableTint
+                                        .withValues(alpha: .45),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Text(
+                                    'Guest pays at hotel: ₹${atHotel < 0 ? 0 : atHotel}'
+                                    '  ·  $otaSource will pay us: '
+                                    '₹${otaInt(otaPayoutController)}',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      color: CustomColors.available,
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ],
+
                           const SizedBox(height: 15),
 
+                          if (otaSource == null || futureMode())
                           CustomDropdown<String>(
                             focusNode: paymentFocus,
                             initialValue: paymentMode,
