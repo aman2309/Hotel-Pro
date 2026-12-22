@@ -48,8 +48,9 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
   bool _sidebarCollapsed = false;
   String? _status;
   int? _busyRoom;
-  // Home OTA strip: OTA bookings of one day, above the room cards.
-  DateTime _otaDay = DateUtils.dateOnly(DateTime.now());
+  // Home OTA strip, above the room cards: null = all upcoming bookings,
+  // else the bookings of that day.
+  DateTime? _otaDay;
 
   @override
   void initState() {
@@ -617,6 +618,7 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
   Widget _otaStrip(BuildContext context) {
     final today = DateUtils.dateOnly(DateTime.now());
     final day = _otaDay;
+    final upcoming = day == null;
     const months = [
       'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
       'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
@@ -631,7 +633,16 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
     for (final b in OtaStore.bookings) {
       final inD = DateUtils.dateOnly(b.checkIn);
       final outD = DateUtils.dateOnly(b.checkOut);
-      if (inD == day) {
+      if (upcoming) {
+        // Every booking still to arrive (today or later), soonest first.
+        if (!inD.isBefore(today)) {
+          items.add((
+            b,
+            inD == today ? 'Today' : label(inD),
+            CustomColors.available,
+          ));
+        }
+      } else if (inD == day) {
         items.add((b, 'Check-in', CustomColors.available));
       } else if (outD == day) {
         items.add((b, 'Check-out', CustomColors.booked));
@@ -640,14 +651,22 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
       }
     }
     const order = {'Check-in': 0, 'Staying': 1, 'Check-out': 2};
-    items.sort((a, b) => order[a.$2]!.compareTo(order[b.$2]!));
+    if (upcoming) {
+      items.sort((a, b) => a.$1.checkIn.compareTo(b.$1.checkIn));
+    } else {
+      items.sort((a, b) => order[a.$2]!.compareTo(order[b.$2]!));
+    }
+    final upcomingCount = OtaStore.bookings
+        .where((b) => !DateUtils.dateOnly(b.checkIn).isBefore(today))
+        .length;
 
     Future<void> refresh() async {
       await OtaStore.load();
       if (mounted) setState(() {});
     }
 
-    final isCustom = day != today &&
+    final isCustom = day != null &&
+        day != today &&
         day != today.add(const Duration(days: 1)) &&
         day != today.subtract(const Duration(days: 1));
 
@@ -717,6 +736,11 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
               child: Row(
                 children: [
                   chip(
+                    upcomingCount == 0 ? 'Upcoming' : 'Upcoming · $upcomingCount',
+                    upcoming,
+                    () => setState(() => _otaDay = null),
+                  ),
+                  chip(
                     dayText('Yesterday', today.subtract(const Duration(days: 1))),
                     day == today.subtract(const Duration(days: 1)),
                     () => setState(
@@ -735,10 +759,10 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
                       () => _otaDay = today.add(const Duration(days: 1)),
                     ),
                   ),
-                  chip(isCustom ? '📅 ${label(day)}' : '📅 Date', isCustom, () async {
+                  chip(isCustom ? '📅 ${label(day!)}' : '📅 Date', isCustom, () async {
                     final picked = await showDatePicker(
                       context: context,
-                      initialDate: day,
+                      initialDate: day ?? today,
                       firstDate: DateTime(2020),
                       lastDate: DateTime(2100),
                     );
@@ -755,7 +779,9 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
               Padding(
                 padding: const EdgeInsets.only(left: 2, bottom: 2),
                 child: Text(
-                  'No OTA booking on ${label(day)}.',
+                  upcoming
+                      ? 'No upcoming OTA booking.'
+                      : 'No OTA booking on ${label(day!)}.',
                   style: const TextStyle(fontSize: 12.5, color: CustomColors.muted),
                 ),
               )
