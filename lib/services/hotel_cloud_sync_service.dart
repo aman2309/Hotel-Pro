@@ -184,6 +184,7 @@ class HotelCloudSyncService extends ChangeNotifier {
 
   Future<void> retainDataForNextLogin() async {
     await HotelPhotoStorageService.instance.stopForSignOut();
+    _pullDebounce?.cancel();
     for (final subscription in _subscriptions) {
       await subscription.cancel();
     }
@@ -284,6 +285,17 @@ class HotelCloudSyncService extends ChangeNotifier {
 
   Future<void> _bootstrap() => _bootstrapServerOnly();
 
+  /// One save touches several collections and each listener fires. Wait a
+  /// moment so they become one full pull instead of several.
+  Timer? _pullDebounce;
+  void _schedulePull() {
+    _pullDebounce?.cancel();
+    _pullDebounce = Timer(
+      const Duration(milliseconds: 700),
+      () => unawaited(pullFromCloud()),
+    );
+  }
+
   void _startListeners(String businessId) {
     for (final collection in HotelFirestorePaths.businessCollections) {
       _subscriptions.add(
@@ -294,7 +306,7 @@ class HotelCloudSyncService extends ChangeNotifier {
               (snapshot) {
                 if (!snapshot.metadata.isFromCache &&
                     !snapshot.metadata.hasPendingWrites) {
-                  unawaited(pullFromCloud());
+                  _schedulePull();
                 }
               },
               onError: (Object error) {
@@ -403,7 +415,13 @@ class HotelCloudSyncService extends ChangeNotifier {
         } else {
           await flushOutbox();
         }
-        await pullFromCloud();
+        // Live listeners bring other devices' changes; don't make the user
+        // wait for a full re-read of the hotel after every save.
+        if (_subscriptions.isEmpty) {
+          await pullFromCloud();
+        } else {
+          _schedulePull();
+        }
         _actionCheckpoint = null;
       } catch (_) {
         if (HotelDataBuffer.cloudOnly) await cancelLocalAction();

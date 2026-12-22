@@ -230,22 +230,35 @@ class HotelFirestoreService {
       );
     }
     return _db.runTransaction((transaction) async {
-      final owner = await transaction.get(businessDoc(businessId));
+      final syncRef = col(businessId, 'settings').doc('sync');
+      // All reads at once: one round trip instead of one per record.
+      final reads = await Future.wait([
+        transaction.get(businessDoc(businessId)),
+        transaction.get(syncRef),
+        for (final change in changes)
+          transaction.get(
+            col(
+              businessId,
+              change.path.split('/')[0],
+            ).doc(change.path.split('/')[1]),
+          ),
+      ]);
+      final owner = reads[0];
       if (owner.data()?['ownerUid'] != uid) {
         throw StateError('Hotel owner mismatch.');
       }
-      final syncRef = col(businessId, 'settings').doc('sync');
-      final sync = await transaction.get(syncRef);
+      final sync = reads[1];
       if (!migrating && sync.data()?['migrationInProgress'] == true) {
         throw StateError('Hotel migration in progress. Retry later.');
       }
       final current = <String, Map<String, dynamic>?>{};
-      for (final change in changes) {
-        final parts = change.path.split('/');
-        final snap = await transaction.get(
-          col(businessId, parts[0]).doc(parts[1]),
+      for (var i = 0; i < changes.length; i++) {
+        final parts = changes[i].path.split('/');
+        current[changes[i].path] = _cloudRecord(
+          parts[0],
+          parts[1],
+          reads[i + 2].data(),
         );
-        current[change.path] = _cloudRecord(parts[0], parts[1], snap.data());
       }
       final conflicts = changes
           .where(
