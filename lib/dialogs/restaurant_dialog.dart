@@ -403,7 +403,16 @@ class _RestaurantPageState extends State<_RestaurantPage> {
     return Scaffold(
       backgroundColor: _R.cream,
       appBar: AppBar(
+        backgroundColor: _R.tomato,
         foregroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        iconTheme: const IconThemeData(color: Colors.white),
+        actionsIconTheme: const IconThemeData(color: Colors.white),
+        titleTextStyle: const TextStyle(
+          fontFamily: 'Poppins',
+          fontSize: 18,
+          color: Colors.white,
+        ),
         flexibleSpace: const DecoratedBox(
           decoration: BoxDecoration(gradient: _R.header),
         ),
@@ -414,7 +423,10 @@ class _RestaurantPageState extends State<_RestaurantPage> {
               target.room != null
                   ? 'Room ${target.room!.roomNumber}'
                   : 'Table ${target.table}',
-              style: const TextStyle(fontWeight: FontWeight.w800),
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w800,
+              ),
             ),
             Text(
               target.room != null
@@ -1117,7 +1129,8 @@ Future<(String, int)?> _askItem(BuildContext context, MenuItem? item) async {
 }
 
 /// Restaurant start screen: pick a dining table or a booked room first, then
-/// the menu opens for it. Two half sections of small cards.
+/// the menu opens for it. Search on top, then two half sections of small
+/// cards (Tables | Rooms).
 class _ServePickerPage extends StatefulWidget {
   const _ServePickerPage({required this.bookedRooms, required this.addToRoom});
   final List<Room> Function() bookedRooms;
@@ -1128,21 +1141,75 @@ class _ServePickerPage extends StatefulWidget {
 }
 
 class _ServePickerPageState extends State<_ServePickerPage> {
+  final _search = TextEditingController();
+  final _searchFocus = FocusNode();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    _searchFocus.dispose();
+    super.dispose();
+  }
+
   Future<void> _push(Widget page) async {
     await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
     if (mounted) setState(() {});
   }
 
-  void _start(_Target target) =>
-      _push(_RestaurantPage(target: target, addToRoom: widget.addToRoom));
+  void _start(_Target target) {
+    _search.clear();
+    _push(_RestaurantPage(target: target, addToRoom: widget.addToRoom));
+  }
 
   void _openBill(RestaurantBill bill) =>
       _push(RestaurantBillPage(billId: bill.id));
 
+  String get _q => _search.text.trim().toLowerCase();
+
+  List<String> _tables() => [
+    for (final t in RestaurantTableStore.tables)
+      if (_q.isEmpty || t.toLowerCase().contains(_q)) t,
+  ];
+
+  List<Room> _rooms() => [
+    for (final r in widget.bookedRooms()
+      ..sort((a, b) => a.roomNumber.compareTo(b.roomNumber)))
+      if (_q.isEmpty ||
+          '${r.roomNumber}'.startsWith(_q) ||
+          r.guestName.toLowerCase().contains(_q))
+        r,
+  ];
+
+  /// Enter: open the exact table / room, or the only match.
+  void _submit() {
+    final q = _q;
+    if (q.isEmpty) return;
+    final tables = _tables();
+    final rooms = _rooms();
+    for (final t in tables) {
+      if (t.toLowerCase() == q) return _start(_Target.table(t));
+    }
+    for (final r in rooms) {
+      if ('${r.roomNumber}' == q) return _start(_Target.room(r));
+    }
+    if (tables.length + rooms.length == 1) {
+      return tables.isNotEmpty
+          ? _start(_Target.table(tables.first))
+          : _start(_Target.room(rooms.first));
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          tables.isEmpty && rooms.isEmpty
+              ? 'No table or booked room matches "${_search.text.trim()}".'
+              : 'Tap a table or room below.',
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final rooms = widget.bookedRooms()
-      ..sort((a, b) => a.roomNumber.compareTo(b.roomNumber));
     return Scaffold(
       backgroundColor: _R.cream,
       body: ValueListenableBuilder<List<RestaurantBill>>(
@@ -1150,6 +1217,8 @@ class _ServePickerPageState extends State<_ServePickerPage> {
         builder: (context, _, __) {
           final running = RestaurantBillStore.openBills;
           final runningTotal = running.fold(0, (a, b) => a + b.total);
+          final tables = _tables();
+          final rooms = _rooms();
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -1159,11 +1228,11 @@ class _ServePickerPageState extends State<_ServePickerPage> {
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 1000),
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 14, 12, 12),
+                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Expanded(child: _tablesSection()),
+                          Expanded(child: _tablesSection(tables, running.length)),
                           const SizedBox(width: 10),
                           Expanded(child: _roomsSection(rooms)),
                         ],
@@ -1182,7 +1251,7 @@ class _ServePickerPageState extends State<_ServePickerPage> {
   Widget _header(int running, int runningTotal) => Container(
     decoration: const BoxDecoration(
       gradient: _R.header,
-      borderRadius: BorderRadius.vertical(bottom: Radius.circular(26)),
+      borderRadius: BorderRadius.vertical(bottom: Radius.circular(24)),
     ),
     child: SafeArea(
       bottom: false,
@@ -1190,57 +1259,106 @@ class _ServePickerPageState extends State<_ServePickerPage> {
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 1000),
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(4, 4, 16, 18),
+            padding: const EdgeInsets.fromLTRB(4, 2, 12, 14),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Row(
                   children: [
-                    const BackButton(color: Colors.white),
-                    const Expanded(
-                      child: Text(
-                        'Restaurant',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 20,
-                          fontWeight: FontWeight.w800,
+                    Padding(
+                      padding: const EdgeInsets.only(left: 8, right: 10),
+                      child: Material(
+                        color: Colors.black.withValues(alpha: 0.18),
+                        shape: const CircleBorder(),
+                        child: InkWell(
+                          customBorder: const CircleBorder(),
+                          onTap: () => Navigator.maybePop(context),
+                          child: const Padding(
+                            padding: EdgeInsets.all(8),
+                            child: Icon(
+                              Icons.arrow_back_rounded,
+                              color: Colors.white,
+                              size: 22,
+                            ),
+                          ),
                         ),
                       ),
                     ),
-                    const Text('🍽️', style: TextStyle(fontSize: 26)),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Restaurant',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 19,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          Text(
+                            running == 0
+                                ? 'All tables free'
+                                : '$running running · ₹$runningTotal',
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    _headerIcon(
+                      Icons.receipt_long_rounded,
+                      'Bills',
+                      () => _push(const RestaurantBillsHistoryPage()),
+                    ),
+                    _headerIcon(
+                      Icons.table_restaurant_rounded,
+                      'Tables',
+                      () => _push(const RestaurantTablesPage()),
+                    ),
+                    _headerIcon(
+                      Icons.menu_book_rounded,
+                      'Edit menu',
+                      () => _push(const _MenuEditorPage()),
+                    ),
                   ],
                 ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 2, 0, 12),
-                  child: Text(
-                    running == 0
-                        ? 'Pick a table or room to take the order'
-                        : '$running table${running == 1 ? '' : 's'} running · ₹$runningTotal',
-                    style: const TextStyle(color: Colors.white, fontSize: 14),
-                  ),
-                ),
+                const SizedBox(height: 10),
                 Padding(
                   padding: const EdgeInsets.only(left: 12),
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      _headerButton(
-                        Icons.receipt_long_rounded,
-                        'Bills',
-                        () => _push(const RestaurantBillsHistoryPage()),
+                  child: TextField(
+                    controller: _search,
+                    focusNode: _searchFocus,
+                    autofocus: kIsWeb,
+                    textInputAction: TextInputAction.go,
+                    onChanged: (_) => setState(() {}),
+                    onSubmitted: (_) => _submit(),
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      filled: true,
+                      fillColor: Colors.white,
+                      hintText: 'Search table, room no. or guest — Enter',
+                      hintStyle: const TextStyle(
+                        color: CustomColors.muted,
+                        fontWeight: FontWeight.w500,
                       ),
-                      _headerButton(
-                        Icons.table_restaurant_rounded,
-                        'Tables',
-                        () => _push(const RestaurantTablesPage()),
+                      prefixIcon: const Icon(Icons.search_rounded, color: _R.tomato),
+                      suffixIcon: _search.text.isEmpty
+                          ? null
+                          : IconButton(
+                              icon: const Icon(Icons.close_rounded),
+                              onPressed: () => setState(_search.clear),
+                            ),
+                      contentPadding: const EdgeInsets.symmetric(vertical: 12),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        borderSide: BorderSide.none,
                       ),
-                      _headerButton(
-                        Icons.edit_note_rounded,
-                        'Menu',
-                        () => _push(const _MenuEditorPage()),
-                      ),
-                    ],
+                    ),
                   ),
                 ),
               ],
@@ -1251,75 +1369,88 @@ class _ServePickerPageState extends State<_ServePickerPage> {
     ),
   );
 
-  Widget _headerButton(IconData icon, String label, VoidCallback onTap) =>
-      Material(
-        color: Colors.white.withValues(alpha: 0.22),
-        borderRadius: BorderRadius.circular(30),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(30),
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, size: 18, color: Colors.white),
-                const SizedBox(width: 6),
-                Text(
-                  label,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ],
+  Widget _headerIcon(IconData icon, String tooltip, VoidCallback onTap) =>
+      Padding(
+        padding: const EdgeInsets.only(left: 6),
+        child: Tooltip(
+          message: tooltip,
+          child: Material(
+            color: Colors.white.withValues(alpha: 0.22),
+            shape: const CircleBorder(),
+            child: InkWell(
+              customBorder: const CircleBorder(),
+              onTap: onTap,
+              child: Padding(
+                padding: const EdgeInsets.all(9),
+                child: Icon(icon, size: 20, color: Colors.white),
+              ),
             ),
           ),
         ),
       );
 
   Widget _section({
-    required String emoji,
+    required IconData icon,
     required String title,
+    required String count,
     required String hint,
     required Color color,
-    required Color tint,
     required Widget child,
   }) => Container(
+    clipBehavior: Clip.antiAlias,
     decoration: BoxDecoration(
       color: Colors.white,
-      borderRadius: BorderRadius.circular(22),
+      borderRadius: BorderRadius.circular(20),
+      border: Border.all(color: const Color(0xFFF3E6D8)),
       boxShadow: const [
-        BoxShadow(color: Color(0x148A4B10), blurRadius: 14, offset: Offset(0, 4)),
+        BoxShadow(color: Color(0x108A4B10), blurRadius: 12, offset: Offset(0, 4)),
       ],
     ),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Container(
-          padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
-          decoration: BoxDecoration(
-            color: tint,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+        Container(height: 4, color: color),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 2),
+          child: Row(
             children: [
-              Text(
-                '$emoji  $title',
-                style: TextStyle(
-                  color: color,
-                  fontSize: 15,
-                  fontWeight: FontWeight.w800,
+              Icon(icon, size: 18, color: color),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    color: color,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
-              const SizedBox(height: 2),
-              Text(
-                hint,
-                maxLines: 2,
-                style: TextStyle(color: color.withValues(alpha: 0.8), fontSize: 11),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Text(
+                  count,
+                  style: TextStyle(
+                    color: color,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
               ),
             ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+          child: Text(
+            hint,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(color: CustomColors.muted, fontSize: 11),
           ),
         ),
         Expanded(child: child),
@@ -1327,56 +1458,63 @@ class _ServePickerPageState extends State<_ServePickerPage> {
     ),
   );
 
-  Widget _grid(List<Widget> cards) => GridView.extent(
-    padding: const EdgeInsets.all(10),
-    maxCrossAxisExtent: 96,
-    mainAxisSpacing: 8,
-    crossAxisSpacing: 8,
-    childAspectRatio: 0.95,
-    children: cards,
+  Widget _grid(List<Widget> cards) => LayoutBuilder(
+    builder: (context, box) {
+      // Phone half: 2 cards a row; wider screens: more.
+      final columns = (box.maxWidth / 92).floor().clamp(2, 6);
+      return GridView.count(
+        padding: const EdgeInsets.fromLTRB(10, 6, 10, 12),
+        crossAxisCount: columns,
+        mainAxisSpacing: 8,
+        crossAxisSpacing: 8,
+        childAspectRatio: 0.92,
+        children: cards,
+      );
+    },
   );
 
-  Widget _tablesSection() {
-    final tables = RestaurantTableStore.tables;
-    return _section(
-      emoji: '🍛',
-      title: 'Tables',
-      hint: 'Own restaurant bill',
-      color: _R.leaf,
-      tint: _R.leafTint,
-      child: tables.isEmpty
-          ? _emptyHint(
-              'No tables yet',
-              'Add tables',
-              () => _push(const RestaurantTablesPage()),
-            )
-          : _grid([
-              for (final t in tables)
-                () {
-                  final open = RestaurantBillStore.openBillFor(t);
-                  return _MiniCard(
-                    title: t,
-                    subtitle: open == null ? 'Free' : '₹${open.total}',
-                    icon: Icons.table_restaurant_rounded,
-                    color: open == null ? _R.leaf : _R.amber,
-                    tint: open == null ? _R.leafTint : _R.amberTint,
-                    badge: open != null,
-                    onTap: () => _start(_Target.table(t)),
-                    onLongPress: open == null ? null : () => _openBill(open),
-                  );
-                }(),
-            ]),
-    );
-  }
+  Widget _tablesSection(List<String> tables, int running) => _section(
+    icon: Icons.table_restaurant_rounded,
+    title: 'Tables',
+    count: '${RestaurantTableStore.tables.length}',
+    hint: running == 0 ? 'Separate restaurant bill' : '$running running',
+    color: _R.leaf,
+    child: RestaurantTableStore.tables.isEmpty
+        ? _emptyHint(
+            'No tables yet',
+            'Add tables',
+            () => _push(const RestaurantTablesPage()),
+          )
+        : tables.isEmpty
+        ? _emptyHint('No match', null, null)
+        : _grid([
+            for (final t in tables)
+              () {
+                final open = RestaurantBillStore.openBillFor(t);
+                return _MiniCard(
+                  title: t,
+                  subtitle: open == null ? 'Free' : '₹${open.total}',
+                  icon: Icons.table_restaurant_rounded,
+                  color: open == null ? _R.leaf : _R.amber,
+                  tint: open == null ? _R.leafTint : _R.amberTint,
+                  badge: open != null,
+                  onTap: () => _start(_Target.table(t)),
+                  onLongPress: open == null ? null : () => _openBill(open),
+                );
+              }(),
+          ]),
+  );
 
   Widget _roomsSection(List<Room> rooms) => _section(
-    emoji: '🛏️',
+    icon: Icons.bed_rounded,
     title: 'Rooms',
+    count: '${widget.bookedRooms().length}',
     hint: 'Added to room bill',
     color: _R.berry,
-    tint: _R.berryTint,
-    child: rooms.isEmpty
+    child: widget.bookedRooms().isEmpty
         ? _emptyHint('No room is booked', null, null)
+        : rooms.isEmpty
+        ? _emptyHint('No match', null, null)
         : _grid([
             for (final r in rooms)
               _MiniCard(
@@ -1415,7 +1553,7 @@ class _ServePickerPageState extends State<_ServePickerPage> {
   );
 }
 
-/// Small square card for a table or room.
+/// Small card for a table or room: icon, big name, status line.
 class _MiniCard extends StatelessWidget {
   const _MiniCard({
     required this.title,
@@ -1439,47 +1577,52 @@ class _MiniCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Material(
     color: tint,
-    borderRadius: BorderRadius.circular(16),
+    borderRadius: BorderRadius.circular(14),
     child: InkWell(
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: BorderRadius.circular(14),
       onTap: onTap,
       onLongPress: onLongPress,
       child: Stack(
         children: [
-          Padding(
-            padding: const EdgeInsets.all(6),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(icon, size: 20, color: color),
-                const SizedBox(height: 2),
-                Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: color,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w800,
+          Positioned.fill(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(icon, size: 18, color: color.withValues(alpha: 0.75)),
+                  const SizedBox(height: 4),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      style: TextStyle(
+                        color: color,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
                   ),
-                ),
-                Text(
-                  subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: color.withValues(alpha: 0.85),
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: color,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
           if (badge)
             Positioned(
-              top: 6,
-              right: 6,
+              top: 7,
+              right: 7,
               child: Container(
                 width: 8,
                 height: 8,
