@@ -32,9 +32,40 @@ Future<void> showRestaurantDialog(
   await Navigator.of(context).push(
     MaterialPageRoute<void>(
       builder: (_) =>
-          _RestaurantPage(bookedRooms: bookedRooms, addToRoom: addToRoom),
+          _ServePickerPage(bookedRooms: bookedRooms, addToRoom: addToRoom),
     ),
   );
+}
+
+/// Warm restaurant colours.
+class _R {
+  static const cream = Color(0xFFFFF7EE);
+  static const tomato = Color(0xFFE4572E);
+  static const tomatoDark = Color(0xFFB8391A);
+  static const saffron = Color(0xFFF4A300);
+  static const leaf = Color(0xFF23845A);
+  static const leafTint = Color(0xFFDDF3E6);
+  static const amber = Color(0xFF9A5B00);
+  static const amberTint = Color(0xFFFFE6B8);
+  static const berry = Color(0xFFB03054);
+  static const berryTint = Color(0xFFFBDDE5);
+  static const header = LinearGradient(
+    colors: [tomato, saffron],
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+  );
+  static const categories = [
+    Color(0xFFE4572E),
+    Color(0xFF23845A),
+    Color(0xFFE08E00),
+    Color(0xFF7B4FD6),
+    Color(0xFF1F8FBF),
+    Color(0xFFB03054),
+  ];
+  static Color category(String? id) {
+    final i = MenuStore.categories.indexWhere((c) => c.id == id);
+    return categories[(i < 0 ? 0 : i) % categories.length];
+  }
 }
 
 /// Where food is served: a booked room or a dining table.
@@ -47,8 +78,8 @@ class _Target {
 }
 
 class _RestaurantPage extends StatefulWidget {
-  const _RestaurantPage({required this.bookedRooms, required this.addToRoom});
-  final List<Room> Function() bookedRooms;
+  const _RestaurantPage({required this.target, required this.addToRoom});
+  final _Target target;
   final AddFoodToRoom addToRoom;
 
   @override
@@ -200,8 +231,9 @@ class _RestaurantPageState extends State<_RestaurantPage> {
               ),
               CustomButton.icon(
                 onPressed: () => Navigator.pop(sheet, true),
+                style: FilledButton.styleFrom(backgroundColor: _R.tomato),
                 icon: const Icon(Icons.room_service_rounded),
-                label: const Text('Room / table'),
+                label: Text('Add to ${widget.target.label}'),
               ),
             ],
           );
@@ -211,8 +243,8 @@ class _RestaurantPageState extends State<_RestaurantPage> {
     if (placed == true && mounted) await _serveCart();
   }
 
-  /// Keyboard flow: search → Enter → quantity → Enter → room number or
-  /// table name → Enter. The item goes straight to that room or table bill.
+  /// Keyboard flow: search → Enter → quantity → Enter. The item goes
+  /// straight to the picked room or table bill.
   Future<void> _quickOrder() async {
     final query = _search.text.trim();
     if (query.isEmpty) return;
@@ -230,7 +262,7 @@ class _RestaurantPageState extends State<_RestaurantPage> {
     await _orderItem(item);
   }
 
-  /// One item: ask quantity, then room or table; add it to that bill.
+  /// One item: ask quantity, then add it to the picked room or table bill.
   /// Used by Enter in search (web) and by tapping an item card (phone).
   Future<void> _orderItem(MenuItem item) async {
     final qty = await _askQuantity(item);
@@ -238,11 +270,7 @@ class _RestaurantPageState extends State<_RestaurantPage> {
       if (kIsWeb) _searchFocus.requestFocus();
       return;
     }
-    final target = await _askTarget(item.price * qty);
-    if (target == null || !mounted) {
-      if (kIsWeb) _searchFocus.requestFocus();
-      return;
-    }
+    final target = widget.target;
     if (!await _serve(target, {item.code: qty})) return;
     if (!mounted) return;
     _snack(
@@ -343,194 +371,22 @@ class _RestaurantPageState extends State<_RestaurantPage> {
     }
   }
 
-  /// Ask where to serve: type a room number or table name and press Enter,
-  /// or tap a room / table.
-  Future<_Target?> _askTarget(int amount) {
-    final rooms = widget.bookedRooms()
-      ..sort((a, b) => a.roomNumber.compareTo(b.roomNumber));
-    final tables = RestaurantTableStore.tables;
-    if (rooms.isEmpty && tables.isEmpty) {
-      _snack('No room is booked and no table is added. Add tables first.');
-      return Future.value(null);
-    }
-    final controller = TextEditingController();
-    String? error;
-    return showCustomBottomSheet<_Target>(
-      context: context,
-      builder: (sheet) => StatefulBuilder(
-        builder: (context, setSheet) {
-          void done() {
-            final text = controller.text.trim();
-            for (final t in tables) {
-              if (t.toLowerCase() == text.toLowerCase()) {
-                Navigator.pop(sheet, _Target.table(t));
-                return;
-              }
-            }
-            final n = int.tryParse(text);
-            for (final r in rooms) {
-              if (r.roomNumber == n) {
-                Navigator.pop(sheet, _Target.room(r));
-                return;
-              }
-            }
-            setSheet(
-              () => error = text.isEmpty
-                  ? 'Type a room number or table name.'
-                  : '"$text" is not a booked room or a table.',
-            );
-          }
-
-          Widget heading(String text) => Padding(
-            padding: const EdgeInsets.only(top: 6, bottom: 8),
-            child: Text(
-              text,
-              style: const TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-                color: CustomColors.muted,
-              ),
-            ),
-          );
-
-          return CustomDialog(
-            title: Text('Serve ₹$amount to?'),
-            notice: error == null
-                ? null
-                : Text(
-                    error!,
-                    style: const TextStyle(color: CustomColors.error),
-                  ),
-            content: SizedBox(
-              width: 520,
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    CustomTextField(
-                      controller: controller,
-                      autofocus: kIsWeb,
-                      label: 'Room number or table — press Enter',
-                      icon: Icons.room_service_rounded,
-                      textInputAction: TextInputAction.done,
-                      onSubmitted: (_) => done(),
-                    ),
-                    if (tables.isNotEmpty) ...[
-                      heading('Dining tables · separate restaurant bill'),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          for (final t in tables)
-                            _tableChip(
-                              t,
-                              () => Navigator.pop(sheet, _Target.table(t)),
-                            ),
-                        ],
-                      ),
-                    ],
-                    if (rooms.isNotEmpty) ...[
-                      heading('Rooms · added to the room bill'),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          for (final r in rooms)
-                            ActionChip(
-                              backgroundColor: CustomColors.bookedTint,
-                              side: BorderSide.none,
-                              label: Text(
-                                '${r.roomNumber} · '
-                                '${r.guestName.trim().isEmpty ? '-' : r.guestName}',
-                                style: const TextStyle(
-                                  color: CustomColors.booked,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              onPressed: () =>
-                                  Navigator.pop(sheet, _Target.room(r)),
-                            ),
-                        ],
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-            actions: [
-              CustomButton.text(
-                onPressed: () => Navigator.pop(sheet),
-                child: const Text('Cancel'),
-              ),
-              CustomButton.icon(
-                onPressed: done,
-                icon: const Icon(Icons.check_rounded),
-                label: const Text('Add'),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-  }
-
-  /// A table chip: amber with the running amount when the table has an open
-  /// bill, plain when it is free.
-  Widget _tableChip(String table, VoidCallback onTap) {
-    final open = RestaurantBillStore.openBillFor(table);
-    return ActionChip(
-      avatar: Icon(
-        Icons.table_restaurant_rounded,
-        size: 18,
-        color: open == null ? CustomColors.available : CustomColors.cleaning,
-      ),
-      backgroundColor: open == null
-          ? CustomColors.availableTint
-          : CustomColors.cleaningTint,
-      side: BorderSide.none,
-      label: Text(
-        open == null ? table : '$table · ₹${open.total}',
-        style: TextStyle(
-          color: open == null ? CustomColors.available : CustomColors.cleaning,
-          fontWeight: FontWeight.w700,
-        ),
-      ),
-      onPressed: onTap,
-    );
-  }
-
   Future<void> _serveCart() async {
     final total = _total;
-    final target = await _askTarget(total);
-    if (target == null || !mounted) return;
+    final target = widget.target;
     if (!await _serve(target, Map.of(_cart))) return;
     if (!mounted) return;
     setState(_cart.clear);
     _snack('₹$total food added to ${target.label}.');
   }
 
-  void _openTable(String table) {
-    final open = RestaurantBillStore.openBillFor(table);
-    if (open == null) {
-      _snack('$table is free. Pick food and choose $table to start its bill.');
-      return;
-    }
+  void _openBill() {
+    final open = RestaurantBillStore.openBillFor(widget.target.table ?? '');
+    if (open == null) return;
     Navigator.of(context).push(
       MaterialPageRoute<void>(builder: (_) => RestaurantBillPage(billId: open.id)),
     );
   }
-
-  Future<void> _openTables() async {
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => const RestaurantTablesPage()),
-    );
-    if (mounted) setState(() {});
-  }
-
-  void _openBills() => Navigator.of(context).push(
-    MaterialPageRoute<void>(builder: (_) => const RestaurantBillsHistoryPage()),
-  );
 
   @override
   Widget build(BuildContext context) {
@@ -543,32 +399,61 @@ class _RestaurantPageState extends State<_RestaurantPage> {
         ? MenuStore.search(query)
         : (category == null ? <MenuItem>[] : MenuStore.itemsOf(category.id));
 
+    final target = widget.target;
     return Scaffold(
-      backgroundColor: CustomColors.background,
+      backgroundColor: _R.cream,
       appBar: AppBar(
-        backgroundColor: CustomColors.background,
-        foregroundColor: CustomColors.text,
-        title: const Text(
-          'Restaurant',
-          style: TextStyle(fontWeight: FontWeight.w700),
+        foregroundColor: Colors.white,
+        flexibleSpace: const DecoratedBox(
+          decoration: BoxDecoration(gradient: _R.header),
+        ),
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              target.room != null
+                  ? 'Room ${target.room!.roomNumber}'
+                  : 'Table ${target.table}',
+              style: const TextStyle(fontWeight: FontWeight.w800),
+            ),
+            Text(
+              target.room != null
+                  ? '${target.room!.guestName.trim().isEmpty ? 'Guest' : target.room!.guestName} · food goes on the room bill'
+                  : 'Restaurant bill · separate from rooms',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12, color: Colors.white70),
+            ),
+          ],
         ),
         actions: [
+          if (target.table != null)
+            ValueListenableBuilder<List<RestaurantBill>>(
+              valueListenable: RestaurantBillStore.bills,
+              builder: (context, _, __) {
+                final open = RestaurantBillStore.openBillFor(target.table!);
+                if (open == null) return const SizedBox.shrink();
+                return Padding(
+                  padding: const EdgeInsets.only(right: 4),
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.white,
+                      foregroundColor: _R.tomatoDark,
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    onPressed: _openBill,
+                    icon: const Icon(Icons.receipt_long_rounded, size: 18),
+                    label: Text('Bill ₹${open.total}'),
+                  ),
+                );
+              },
+            ),
           IconButton(
-            tooltip: 'Restaurant bills',
-            onPressed: _openBills,
-            icon: const Icon(Icons.receipt_long_rounded),
-          ),
-          IconButton(
-            tooltip: 'Dining tables',
-            onPressed: _openTables,
-            icon: const Icon(Icons.table_restaurant_rounded),
-          ),
-          TextButton.icon(
+            tooltip: 'Edit menu',
             onPressed: _openMenuEditor,
             icon: const Icon(Icons.edit_note_rounded),
-            label: const Text('Edit menu'),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 4),
         ],
       ),
       body: Center(
@@ -578,7 +463,7 @@ class _RestaurantPageState extends State<_RestaurantPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
                 child: CustomTextField(
                   controller: _search,
                   focusNode: _searchFocus,
@@ -592,27 +477,7 @@ class _RestaurantPageState extends State<_RestaurantPage> {
                   onSubmitted: (_) => _quickOrder(),
                 ),
               ),
-              if (query.isEmpty && RestaurantTableStore.tables.isNotEmpty)
-                ValueListenableBuilder<List<RestaurantBill>>(
-                  valueListenable: RestaurantBillStore.bills,
-                  builder: (context, _, __) => SizedBox(
-                    height: 46,
-                    child: ListView.separated(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      scrollDirection: Axis.horizontal,
-                      itemCount: RestaurantTableStore.tables.length,
-                      separatorBuilder: (_, __) => const SizedBox(width: 8),
-                      itemBuilder: (_, i) {
-                        final t = RestaurantTableStore.tables[i];
-                        return Center(
-                          child: _tableChip(t, () => _openTable(t)),
-                        );
-                      },
-                    ),
-                  ),
-                ),
-              if (query.isEmpty && RestaurantTableStore.tables.isNotEmpty)
-                const SizedBox(height: 8),
+              const SizedBox(height: 4),
               if (query.isEmpty && MenuStore.categories.isNotEmpty)
                 SizedBox(
                   height: 46,
@@ -624,16 +489,15 @@ class _RestaurantPageState extends State<_RestaurantPage> {
                     itemBuilder: (_, i) {
                       final c = MenuStore.categories[i];
                       final selected = c.id == _categoryId;
+                      final color = _R.category(c.id);
                       return ChoiceChip(
                         showCheckmark: false,
                         selected: selected,
-                        selectedColor: CustomColors.button,
-                        backgroundColor: CustomColors.surface,
-                        side: const BorderSide(color: CustomColors.border),
+                        selectedColor: color,
+                        backgroundColor: color.withValues(alpha: 0.10),
+                        side: BorderSide.none,
                         labelStyle: TextStyle(
-                          color: selected
-                              ? CustomColors.onButton
-                              : CustomColors.text,
+                          color: selected ? Colors.white : color,
                           fontWeight: FontWeight.w600,
                         ),
                         label: Text(c.name),
@@ -652,8 +516,8 @@ class _RestaurantPageState extends State<_RestaurantPage> {
                       : '${category.name} · codes from ${category.base + 1}',
                   style: const TextStyle(
                     fontSize: 13,
-                    color: CustomColors.muted,
-                    fontWeight: FontWeight.w600,
+                    color: _R.amber,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
               ),
@@ -680,6 +544,7 @@ class _RestaurantPageState extends State<_RestaurantPage> {
                                 ),
                             itemCount: list.length,
                             itemBuilder: (_, i) => _ItemCard(
+                              color: _R.category(list[i].categoryId),
                               item: list[i],
                               subtitle: query.isNotEmpty
                                   ? MenuStore.categoryOf(list[i])?.name
@@ -706,7 +571,9 @@ class _RestaurantPageState extends State<_RestaurantPage> {
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 900),
                     child: Material(
-                      color: CustomColors.button,
+                      color: _R.tomato,
+                      elevation: 4,
+                      shadowColor: _R.tomato.withValues(alpha: 0.4),
                       borderRadius: BorderRadius.circular(18),
                       child: InkWell(
                         borderRadius: BorderRadius.circular(18),
@@ -727,9 +594,9 @@ class _RestaurantPageState extends State<_RestaurantPage> {
                                 ),
                               ),
                               const Spacer(),
-                              const Text(
-                                'Room / table',
-                                style: TextStyle(
+                              Text(
+                                'Add to ${target.label}',
+                                style: const TextStyle(
                                   color: CustomColors.onButton,
                                   fontWeight: FontWeight.w700,
                                 ),
@@ -753,20 +620,25 @@ class _RestaurantPageState extends State<_RestaurantPage> {
 }
 
 class _CodePill extends StatelessWidget {
-  const _CodePill(this.code);
+  const _CodePill(this.code, {this.color});
   final int code;
+  final Color? color;
   @override
   Widget build(BuildContext context) => Container(
     width: 50,
     padding: const EdgeInsets.symmetric(vertical: 8),
     decoration: BoxDecoration(
-      color: CustomColors.neutralTint,
+      color: (color ?? _R.tomato).withValues(alpha: 0.13),
       borderRadius: BorderRadius.circular(10),
     ),
     child: Text(
       '$code',
       textAlign: TextAlign.center,
-      style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
+      style: TextStyle(
+        fontWeight: FontWeight.w800,
+        fontSize: 14,
+        color: color ?? _R.tomato,
+      ),
     ),
   );
 }
@@ -781,8 +653,8 @@ class _Stepper extends StatelessWidget {
       return OutlinedButton(
         onPressed: () => onChanged(1),
         style: OutlinedButton.styleFrom(
-          foregroundColor: CustomColors.text,
-          side: const BorderSide(color: CustomColors.border),
+          foregroundColor: _R.tomato,
+          side: const BorderSide(color: _R.tomato),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
           ),
@@ -792,7 +664,7 @@ class _Stepper extends StatelessWidget {
     }
     return Container(
       decoration: BoxDecoration(
-        color: CustomColors.button,
+        color: _R.tomato,
         borderRadius: BorderRadius.circular(12),
       ),
       child: Row(
@@ -825,12 +697,14 @@ class _Stepper extends StatelessWidget {
 
 class _ItemCard extends StatelessWidget {
   const _ItemCard({
+    required this.color,
     required this.item,
     required this.qty,
     required this.onChanged,
     required this.onTap,
     this.subtitle,
   });
+  final Color color;
   final VoidCallback onTap;
   final MenuItem item;
   final int qty;
@@ -849,13 +723,17 @@ class _ItemCard extends StatelessWidget {
     decoration: BoxDecoration(
       color: CustomColors.surface,
       border: Border.all(
-        color: qty > 0 ? CustomColors.button : CustomColors.border,
+        color: qty > 0 ? _R.tomato : const Color(0xFFF1E4D6),
+        width: qty > 0 ? 1.6 : 1,
       ),
       borderRadius: BorderRadius.circular(16),
+      boxShadow: const [
+        BoxShadow(color: Color(0x0F8A4B10), blurRadius: 10, offset: Offset(0, 3)),
+      ],
     ),
     child: Row(
       children: [
-        _CodePill(item.code),
+        _CodePill(item.code, color: color),
         const SizedBox(width: 12),
         Expanded(
           child: Column(
@@ -878,7 +756,7 @@ class _ItemCard extends StatelessWidget {
                     : '₹${item.price} · $subtitle',
                 style: const TextStyle(
                   fontSize: 13,
-                  color: CustomColors.muted,
+                  color: _R.leaf,
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -1236,4 +1114,383 @@ Future<(String, int)?> _askItem(BuildContext context, MenuItem? item) async {
   name.dispose();
   price.dispose();
   return result;
+}
+
+/// Restaurant start screen: pick a dining table or a booked room first, then
+/// the menu opens for it. Two half sections of small cards.
+class _ServePickerPage extends StatefulWidget {
+  const _ServePickerPage({required this.bookedRooms, required this.addToRoom});
+  final List<Room> Function() bookedRooms;
+  final AddFoodToRoom addToRoom;
+
+  @override
+  State<_ServePickerPage> createState() => _ServePickerPageState();
+}
+
+class _ServePickerPageState extends State<_ServePickerPage> {
+  Future<void> _push(Widget page) async {
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
+    if (mounted) setState(() {});
+  }
+
+  void _start(_Target target) =>
+      _push(_RestaurantPage(target: target, addToRoom: widget.addToRoom));
+
+  void _openBill(RestaurantBill bill) =>
+      _push(RestaurantBillPage(billId: bill.id));
+
+  @override
+  Widget build(BuildContext context) {
+    final rooms = widget.bookedRooms()
+      ..sort((a, b) => a.roomNumber.compareTo(b.roomNumber));
+    return Scaffold(
+      backgroundColor: _R.cream,
+      body: ValueListenableBuilder<List<RestaurantBill>>(
+        valueListenable: RestaurantBillStore.bills,
+        builder: (context, _, __) {
+          final running = RestaurantBillStore.openBills;
+          final runningTotal = running.fold(0, (a, b) => a + b.total);
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _header(running.length, runningTotal),
+              Expanded(
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1000),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 14, 12, 12),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Expanded(child: _tablesSection()),
+                          const SizedBox(width: 10),
+                          Expanded(child: _roomsSection(rooms)),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _header(int running, int runningTotal) => Container(
+    decoration: const BoxDecoration(
+      gradient: _R.header,
+      borderRadius: BorderRadius.vertical(bottom: Radius.circular(26)),
+    ),
+    child: SafeArea(
+      bottom: false,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1000),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(4, 4, 16, 18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const BackButton(color: Colors.white),
+                    const Expanded(
+                      child: Text(
+                        'Restaurant',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 20,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    const Text('🍽️', style: TextStyle(fontSize: 26)),
+                  ],
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 2, 0, 12),
+                  child: Text(
+                    running == 0
+                        ? 'Pick a table or room to take the order'
+                        : '$running table${running == 1 ? '' : 's'} running · ₹$runningTotal',
+                    style: const TextStyle(color: Colors.white, fontSize: 14),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(left: 12),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      _headerButton(
+                        Icons.receipt_long_rounded,
+                        'Bills',
+                        () => _push(const RestaurantBillsHistoryPage()),
+                      ),
+                      _headerButton(
+                        Icons.table_restaurant_rounded,
+                        'Tables',
+                        () => _push(const RestaurantTablesPage()),
+                      ),
+                      _headerButton(
+                        Icons.edit_note_rounded,
+                        'Menu',
+                        () => _push(const _MenuEditorPage()),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  Widget _headerButton(IconData icon, String label, VoidCallback onTap) =>
+      Material(
+        color: Colors.white.withValues(alpha: 0.22),
+        borderRadius: BorderRadius.circular(30),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(30),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 18, color: Colors.white),
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+  Widget _section({
+    required String emoji,
+    required String title,
+    required String hint,
+    required Color color,
+    required Color tint,
+    required Widget child,
+  }) => Container(
+    decoration: BoxDecoration(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(22),
+      boxShadow: const [
+        BoxShadow(color: Color(0x148A4B10), blurRadius: 14, offset: Offset(0, 4)),
+      ],
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
+          decoration: BoxDecoration(
+            color: tint,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '$emoji  $title',
+                style: TextStyle(
+                  color: color,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                hint,
+                maxLines: 2,
+                style: TextStyle(color: color.withValues(alpha: 0.8), fontSize: 11),
+              ),
+            ],
+          ),
+        ),
+        Expanded(child: child),
+      ],
+    ),
+  );
+
+  Widget _grid(List<Widget> cards) => GridView.extent(
+    padding: const EdgeInsets.all(10),
+    maxCrossAxisExtent: 96,
+    mainAxisSpacing: 8,
+    crossAxisSpacing: 8,
+    childAspectRatio: 0.95,
+    children: cards,
+  );
+
+  Widget _tablesSection() {
+    final tables = RestaurantTableStore.tables;
+    return _section(
+      emoji: '🍛',
+      title: 'Tables',
+      hint: 'Own restaurant bill',
+      color: _R.leaf,
+      tint: _R.leafTint,
+      child: tables.isEmpty
+          ? _emptyHint(
+              'No tables yet',
+              'Add tables',
+              () => _push(const RestaurantTablesPage()),
+            )
+          : _grid([
+              for (final t in tables)
+                () {
+                  final open = RestaurantBillStore.openBillFor(t);
+                  return _MiniCard(
+                    title: t,
+                    subtitle: open == null ? 'Free' : '₹${open.total}',
+                    icon: Icons.table_restaurant_rounded,
+                    color: open == null ? _R.leaf : _R.amber,
+                    tint: open == null ? _R.leafTint : _R.amberTint,
+                    badge: open != null,
+                    onTap: () => _start(_Target.table(t)),
+                    onLongPress: open == null ? null : () => _openBill(open),
+                  );
+                }(),
+            ]),
+    );
+  }
+
+  Widget _roomsSection(List<Room> rooms) => _section(
+    emoji: '🛏️',
+    title: 'Rooms',
+    hint: 'Added to room bill',
+    color: _R.berry,
+    tint: _R.berryTint,
+    child: rooms.isEmpty
+        ? _emptyHint('No room is booked', null, null)
+        : _grid([
+            for (final r in rooms)
+              _MiniCard(
+                title: '${r.roomNumber}',
+                subtitle: r.guestName.trim().isEmpty ? 'Guest' : r.guestName,
+                icon: Icons.bed_rounded,
+                color: _R.berry,
+                tint: _R.berryTint,
+                onTap: () => _start(_Target.room(r)),
+              ),
+          ]),
+  );
+
+  Widget _emptyHint(String text, String? action, VoidCallback? onTap) => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            text,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: CustomColors.muted),
+          ),
+          if (action != null) ...[
+            const SizedBox(height: 8),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: _R.leaf),
+              onPressed: onTap,
+              child: Text(action),
+            ),
+          ],
+        ],
+      ),
+    ),
+  );
+}
+
+/// Small square card for a table or room.
+class _MiniCard extends StatelessWidget {
+  const _MiniCard({
+    required this.title,
+    required this.subtitle,
+    required this.icon,
+    required this.color,
+    required this.tint,
+    required this.onTap,
+    this.onLongPress,
+    this.badge = false,
+  });
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  final Color color;
+  final Color tint;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+  final bool badge;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: tint,
+    borderRadius: BorderRadius.circular(16),
+    child: InkWell(
+      borderRadius: BorderRadius.circular(16),
+      onTap: onTap,
+      onLongPress: onLongPress,
+      child: Stack(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(6),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, size: 20, color: color),
+                const SizedBox(height: 2),
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: color,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                Text(
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: color.withValues(alpha: 0.85),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (badge)
+            Positioned(
+              top: 6,
+              right: 6,
+              child: Container(
+                width: 8,
+                height: 8,
+                decoration: const BoxDecoration(
+                  color: _R.tomato,
+                  shape: BoxShape.circle,
+                ),
+              ),
+            ),
+        ],
+      ),
+    ),
+  );
 }
