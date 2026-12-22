@@ -75,6 +75,61 @@ class RestaurantTableStore {
   }
 }
 
+/// Restaurant bill taxes the owner sets once: GST and service charge, each
+/// on/off with its %. New table bills start with these. Saved with the hotel
+/// settings (synced to the web app and other phones).
+class RestaurantTaxStore {
+  RestaurantTaxStore._();
+
+  static const String storageKey = 'hotel_restaurant_tax';
+  static bool gstOn = false;
+  static double gstRate = 5;
+  static bool serviceOn = false;
+  static double serviceRate = 10;
+
+  static Future<void> load() async {
+    final prefs = await HotelDataBuffer.getInstance();
+    final raw = prefs.getString(storageKey);
+    if (raw == null || raw.trim().isEmpty) return;
+    try {
+      final j = jsonDecode(raw) as Map<String, dynamic>;
+      gstOn = j['gstOn'] == true;
+      gstRate = (j['gstRate'] as num?)?.toDouble() ?? gstRate;
+      serviceOn = j['serviceOn'] == true;
+      serviceRate = (j['serviceRate'] as num?)?.toDouble() ?? serviceRate;
+    } catch (_) {}
+  }
+
+  static Future<void> save({
+    required bool gstOn,
+    required double gstRate,
+    required bool serviceOn,
+    required double serviceRate,
+  }) async {
+    if (gstOn == RestaurantTaxStore.gstOn &&
+        gstRate == RestaurantTaxStore.gstRate &&
+        serviceOn == RestaurantTaxStore.serviceOn &&
+        serviceRate == RestaurantTaxStore.serviceRate) {
+      return;
+    }
+    RestaurantTaxStore.gstOn = gstOn;
+    RestaurantTaxStore.gstRate = gstRate;
+    RestaurantTaxStore.serviceOn = serviceOn;
+    RestaurantTaxStore.serviceRate = serviceRate;
+    final prefs = await HotelDataBuffer.getInstance();
+    await prefs.setString(
+      storageKey,
+      jsonEncode({
+        'gstOn': gstOn,
+        'gstRate': gstRate,
+        'serviceOn': serviceOn,
+        'serviceRate': serviceRate,
+      }),
+    );
+    await HotelCloudSyncService.instance.notifyLocalChanged();
+  }
+}
+
 class RestaurantBillItem {
   RestaurantBillItem({
     required this.code,
@@ -118,6 +173,7 @@ class RestaurantBill {
     required this.createdAtMs,
     this.discount = 0,
     this.gstRate = 0,
+    this.serviceRate = 0,
     this.paymentMode = 'Cash',
     this.status = 'open',
     this.guestName = '',
@@ -132,6 +188,7 @@ class RestaurantBill {
   final int createdAtMs;
   int discount;
   double gstRate;
+  double serviceRate;
   String paymentMode;
   String status;
   String guestName;
@@ -141,8 +198,10 @@ class RestaurantBill {
   bool get isOpen => status != 'paid';
   int get subtotal => items.fold(0, (a, i) => a + i.amount);
   int get taxable => subtotal > discount ? subtotal - discount : 0;
-  int get gst => (taxable * gstRate / 100).round();
-  int get total => taxable + gst;
+  int get service => (taxable * serviceRate / 100).round();
+  // GST is charged on food and service charge together.
+  int get gst => ((taxable + service) * gstRate / 100).round();
+  int get total => taxable + service + gst;
   DateTime get createdAt => DateTime.fromMillisecondsSinceEpoch(createdAtMs);
   DateTime get billedAt =>
       DateTime.fromMillisecondsSinceEpoch(paidAtMs ?? createdAtMs);
@@ -153,6 +212,8 @@ class RestaurantBill {
     'items': items.map((i) => i.toJson()).toList(),
     'discount': discount,
     'gstRate': gstRate,
+    'serviceRate': serviceRate,
+    'service': service,
     'subtotal': subtotal,
     'gst': gst,
     'total': total,
@@ -178,6 +239,7 @@ class RestaurantBill {
         createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
         discount: (json['discount'] as num?)?.toInt() ?? 0,
         gstRate: (json['gstRate'] as num?)?.toDouble() ?? 0,
+        serviceRate: (json['serviceRate'] as num?)?.toDouble() ?? 0,
         paymentMode: '${json['paymentMode'] ?? 'Cash'}',
         status: '${json['status'] ?? 'open'}',
         guestName: '${json['guestName'] ?? ''}',
@@ -265,6 +327,10 @@ class RestaurantBillStore {
         table: table,
         items: [],
         createdAtMs: now,
+        gstRate: RestaurantTaxStore.gstOn ? RestaurantTaxStore.gstRate : 0,
+        serviceRate: RestaurantTaxStore.serviceOn
+            ? RestaurantTaxStore.serviceRate
+            : 0,
       );
     }
     for (final f in food) {

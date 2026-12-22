@@ -28,6 +28,7 @@ Future<void> showRestaurantDialog(
 }) async {
   await MenuStore.load();
   await RestaurantTableStore.load();
+  await RestaurantTaxStore.load();
   RestaurantBillStore.listen();
   if (!context.mounted) return;
   await Navigator.of(context).push(

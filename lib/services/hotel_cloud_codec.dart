@@ -645,6 +645,7 @@ class HotelCloudCodec {
       'hotel_restaurant_enabled': settings['hotel_restaurant_enabled'] ?? false,
       'hotel_ota_bookings': settings['hotel_ota_bookings'] ?? '',
       'hotel_restaurant_tables': settings['hotel_restaurant_tables'] ?? '',
+      'hotel_restaurant_tax': settings['hotel_restaurant_tax'] ?? '',
     });
 
     return HotelCloudSnapshot(docs: docs, idsByCollection: ids);

@@ -182,6 +182,8 @@ Future<Uint8List> restaurantBillPdf(RestaurantBill bill) async {
           line(),
           row('Subtotal', 'Rs. ${bill.subtotal}'),
           if (bill.discount > 0) row('Discount', '- Rs. ${bill.discount}'),
+          if (bill.service > 0)
+            row('Service charge ${_gstLabel(bill.serviceRate)}%', 'Rs. ${bill.service}'),
           if (bill.gst > 0) ...[
             row('CGST ${_gstLabel(bill.gstRate / 2)}%', 'Rs. ${(bill.gst / 2).toStringAsFixed(2)}'),
             row('SGST ${_gstLabel(bill.gstRate / 2)}%', 'Rs. ${(bill.gst / 2).toStringAsFixed(2)}'),
@@ -243,6 +245,9 @@ class _RestaurantBillPageState extends State<RestaurantBillPage> {
   RestaurantBill? _bill;
   final _discount = TextEditingController();
   final _gst = TextEditingController();
+  final _service = TextEditingController();
+  bool _gstOn = false;
+  bool _serviceOn = false;
   final _guest = TextEditingController();
   final _mobile = TextEditingController();
   String _mode = 'Cash';
@@ -262,7 +267,12 @@ class _RestaurantBillPageState extends State<RestaurantBillPage> {
     // Work on a copy so nothing changes until the user saves.
     _bill = RestaurantBill.fromJson(b.id, b.toJson());
     _discount.text = b.discount == 0 ? '' : '${b.discount}';
-    _gst.text = b.gstRate == 0 ? '' : _gstLabel(b.gstRate);
+    _gstOn = b.gstRate > 0;
+    _serviceOn = b.serviceRate > 0;
+    _gst.text = _gstLabel(_gstOn ? b.gstRate : RestaurantTaxStore.gstRate);
+    _service.text = _gstLabel(
+      _serviceOn ? b.serviceRate : RestaurantTaxStore.serviceRate,
+    );
     _guest.text = b.guestName;
     _mobile.text = b.mobile;
     _mode = _paymentModes.contains(b.paymentMode) ? b.paymentMode : 'Other';
@@ -278,6 +288,7 @@ class _RestaurantBillPageState extends State<RestaurantBillPage> {
     RestaurantBillStore.bills.removeListener(_onBills);
     _discount.dispose();
     _gst.dispose();
+    _service.dispose();
     _guest.dispose();
     _mobile.dispose();
     super.dispose();
@@ -287,11 +298,83 @@ class _RestaurantBillPageState extends State<RestaurantBillPage> {
     _dirty = true;
     final b = _bill!;
     b.discount = int.tryParse(_discount.text.trim()) ?? 0;
-    b.gstRate = double.tryParse(_gst.text.trim()) ?? 0;
+    b.gstRate = _gstOn ? double.tryParse(_gst.text.trim()) ?? 0 : 0;
+    b.serviceRate = _serviceOn ? double.tryParse(_service.text.trim()) ?? 0 : 0;
     b.guestName = _guest.text.trim();
     b.mobile = _mobile.text.trim();
     b.paymentMode = _mode;
   });
+
+  /// GST / service charge changed: update the bill and remember the
+  /// choice for the next bills.
+  void _taxChanged() {
+    _changed();
+    RestaurantTaxStore.save(
+      gstOn: _gstOn,
+      gstRate: double.tryParse(_gst.text.trim()) ?? RestaurantTaxStore.gstRate,
+      serviceOn: _serviceOn,
+      serviceRate:
+          double.tryParse(_service.text.trim()) ?? RestaurantTaxStore.serviceRate,
+    );
+  }
+
+  Widget _taxRow(
+    String label,
+    bool on,
+    ValueChanged<bool> onToggle,
+    TextEditingController percent,
+    String? amount,
+  ) => Container(
+    margin: const EdgeInsets.only(bottom: 10),
+    padding: const EdgeInsets.fromLTRB(4, 4, 12, 4),
+    decoration: BoxDecoration(
+      color: CustomColors.surface,
+      borderRadius: BorderRadius.circular(14),
+      border: Border.all(color: on ? CustomColors.primary : CustomColors.border),
+    ),
+    child: Row(
+      children: [
+        Checkbox(
+          value: on,
+          activeColor: CustomColors.primary,
+          onChanged: (v) => onToggle(v ?? false),
+        ),
+        Expanded(
+          child: GestureDetector(
+            onTap: () => onToggle(!on),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: const TextStyle(fontWeight: FontWeight.w700)),
+                if (amount != null)
+                  Text(
+                    amount,
+                    style: const TextStyle(fontSize: 12, color: CustomColors.muted),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        SizedBox(
+          width: 86,
+          child: TextField(
+            controller: percent,
+            enabled: on,
+            textAlign: TextAlign.right,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))],
+            onChanged: (_) => _taxChanged(),
+            decoration: InputDecoration(
+              isDense: true,
+              suffixText: '%',
+              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
 
   Future<bool> _save({bool settle = false}) async {
     final b = _bill!;
@@ -429,32 +512,34 @@ class _RestaurantBillPageState extends State<RestaurantBillPage> {
                       ),
                     const SizedBox(height: 16),
                     const _Label('Bill details'),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: CustomTextField(
-                            controller: _discount,
-                            label: 'Discount ₹',
-                            icon: Icons.discount_outlined,
-                            keyboardType: TextInputType.number,
-                            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                            onChanged: (_) => _changed(),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: CustomTextField(
-                            controller: _gst,
-                            label: 'GST %',
-                            icon: Icons.percent_rounded,
-                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                            inputFormatters: [
-                              FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
-                            ],
-                            onChanged: (_) => _changed(),
-                          ),
-                        ),
-                      ],
+                    _taxRow(
+                      'GST',
+                      _gstOn,
+                      (v) {
+                        _gstOn = v;
+                        _taxChanged();
+                      },
+                      _gst,
+                      b.gst > 0 ? '₹${b.gst} (CGST + SGST)' : null,
+                    ),
+                    _taxRow(
+                      'Service charge',
+                      _serviceOn,
+                      (v) {
+                        _serviceOn = v;
+                        _taxChanged();
+                      },
+                      _service,
+                      b.service > 0 ? '₹${b.service}' : null,
+                    ),
+                    const SizedBox(height: 4),
+                    CustomTextField(
+                      controller: _discount,
+                      label: 'Discount ₹',
+                      icon: Icons.discount_outlined,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      onChanged: (_) => _changed(),
                     ),
                     Row(
                       children: [
@@ -690,6 +775,8 @@ class _RestaurantBillPageState extends State<RestaurantBillPage> {
         children: [
           row('Subtotal', '₹${b.subtotal}'),
           if (b.discount > 0) row('Discount', '- ₹${b.discount}'),
+          if (b.service > 0)
+            row('Service charge ${_gstLabel(b.serviceRate)}%', '₹${b.service}'),
           if (b.gst > 0) row('GST ${_gstLabel(b.gstRate)}%', '₹${b.gst}'),
           const Divider(height: 18),
           row('Total', '₹${b.total}', big: true),

@@ -853,6 +853,11 @@ class HotelCloudSyncService extends ChangeNotifier {
         if (tables.trim().isNotEmpty) {
           await prefs.setString('hotel_restaurant_tables', tables);
         }
+        // Restaurant GST / service charge defaults (JSON).
+        final tax = localSettings['hotel_restaurant_tax']?.toString() ?? '';
+        if (tax.trim().isNotEmpty) {
+          await prefs.setString('hotel_restaurant_tax', tax);
+        }
       }
 
       debugPrint('[CLOUD_RESTORE] customers restored count=${guests.length}');
@@ -935,6 +940,7 @@ class HotelCloudSyncService extends ChangeNotifier {
         'hotel_ota_bookings': prefs.getString('hotel_ota_bookings') ?? '',
         'hotel_restaurant_tables':
             prefs.getString('hotel_restaurant_tables') ?? '',
+        'hotel_restaurant_tax': prefs.getString('hotel_restaurant_tax') ?? '',
       },
     );
   }
