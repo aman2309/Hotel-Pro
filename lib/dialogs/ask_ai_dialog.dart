@@ -1,6 +1,10 @@
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_tts/flutter_tts.dart';
+import 'package:speech_to_text/speech_to_text.dart';
 
+import '../services/hotel_data_buffer.dart';
 import '../services/hotel_firestore_service.dart';
 import '../theme/custom_colors.dart';
 
@@ -43,8 +47,138 @@ class _AskAiPageState extends State<_AskAiPage> {
   bool _busy = false;
   int? _remaining;
 
+  // Voice: answers are read aloud (speaker toggle in the app bar) and
+  // questions can be asked with the mic.
+  static const _speakKey = 'ask_ai_speak';
+  final FlutterTts _tts = FlutterTts();
+  final SpeechToText _stt = SpeechToText();
+  bool _speak = true;
+  bool _sttReady = false;
+  bool _listening = false;
+  bool _voiceSent = false;
+  String? _speaking; // text being read aloud
+
+  @override
+  void initState() {
+    super.initState();
+    _initVoice();
+  }
+
+  Future<void> _initVoice() async {
+    final prefs = await HotelDataBuffer.getInstance();
+    final on = prefs.getBool(_speakKey) ?? true;
+    if (mounted) setState(() => _speak = on);
+    void done() {
+      if (mounted) setState(() => _speaking = null);
+    }
+
+    try {
+      _tts.setCompletionHandler(done);
+      _tts.setCancelHandler(done);
+      _tts.setErrorHandler((_) => done());
+      await _tts.setSpeechRate(kIsWeb ? 1.0 : 0.5);
+      await _tts.setPitch(1.0);
+    } catch (_) {}
+  }
+
+  Future<void> _toggleSpeak() async {
+    final on = !_speak;
+    setState(() => _speak = on);
+    if (!on) await _stopSpeaking();
+    final prefs = await HotelDataBuffer.getInstance();
+    await prefs.setBool(_speakKey, on);
+  }
+
+  Future<void> _say(String text) async {
+    final clean = text.replaceAll(RegExp(r'[*#_`]'), '').trim();
+    if (clean.isEmpty) return;
+    try {
+      await _tts.stop();
+      // Hindi letters: Hindi voice. Hinglish / English: Indian English voice.
+      final hindi = clean.runes.any((r) => r >= 0x0900 && r <= 0x097F);
+      await _tts.setLanguage(hindi ? 'hi-IN' : 'en-IN');
+      if (mounted) setState(() => _speaking = text);
+      await _tts.speak(clean);
+    } catch (_) {
+      if (mounted) setState(() => _speaking = null);
+    }
+  }
+
+  Future<void> _stopSpeaking() async {
+    try {
+      await _tts.stop();
+    } catch (_) {}
+    if (mounted) setState(() => _speaking = null);
+  }
+
+  void _snack(String text) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+
+  Future<void> _toggleMic() async {
+    if (_listening) {
+      await _stt.stop();
+      return;
+    }
+    if (_busy) return;
+    await _stopSpeaking();
+    if (!_sttReady) {
+      try {
+        _sttReady = await _stt.initialize(
+          onStatus: (status) {
+            if ((status == 'done' || status == 'notListening') && mounted) {
+              setState(() => _listening = false);
+              _sendVoice();
+            }
+          },
+          onError: (error) {
+            if (!mounted) return;
+            setState(() => _listening = false);
+            if (error.errorMsg != 'error_no_match' &&
+                error.errorMsg != 'error_speech_timeout') {
+              _snack('Voice error: ${error.errorMsg}');
+            }
+          },
+        );
+      } catch (_) {
+        _sttReady = false;
+      }
+      if (!_sttReady) {
+        _snack('Mic is not available. Allow microphone permission and try again.');
+        return;
+      }
+    }
+    _input.clear();
+    _voiceSent = false;
+    setState(() => _listening = true);
+    await _stt.listen(
+      localeId: kIsWeb ? 'hi-IN' : 'hi_IN',
+      listenFor: const Duration(seconds: 30),
+      pauseFor: const Duration(seconds: 3),
+      listenOptions: SpeechListenOptions(partialResults: true),
+      onResult: (result) {
+        if (!mounted) return;
+        setState(() {
+          _input.text = result.recognizedWords;
+          _input.selection = TextSelection.collapsed(
+            offset: _input.text.length,
+          );
+        });
+        if (result.finalResult) _sendVoice();
+      },
+    );
+  }
+
+  /// Sends what the mic heard, once.
+  void _sendVoice() {
+    if (_voiceSent || _input.text.trim().isEmpty) return;
+    _voiceSent = true;
+    _ask();
+  }
+
   @override
   void dispose() {
+    _tts.stop();
+    _stt.cancel();
     _input.dispose();
     _scroll.dispose();
     _focus.dispose();
@@ -87,11 +221,13 @@ class _AskAiPageState extends State<_AskAiPage> {
           });
       final data = Map<String, dynamic>.from(result.data as Map);
       if (!mounted) return;
+      final answer = (data['answer'] ?? '').toString();
       setState(() {
-        _messages.add(_Msg('assistant', (data['answer'] ?? '').toString()));
+        _messages.add(_Msg('assistant', answer));
         final left = data['remaining'];
         _remaining = left is num ? left.toInt() : _remaining;
       });
+      if (_speak) _say(answer);
     } on FirebaseFunctionsException catch (error) {
       if (!mounted) return;
       setState(
@@ -117,7 +253,7 @@ class _AskAiPageState extends State<_AskAiPage> {
     } finally {
       if (mounted) setState(() => _busy = false);
       _toBottom();
-      _focus.requestFocus();
+      if (!_listening) _focus.requestFocus();
     }
   }
 
@@ -138,7 +274,7 @@ class _AskAiPageState extends State<_AskAiPage> {
         actions: [
           if (_remaining != null)
             Padding(
-              padding: const EdgeInsets.only(right: 14),
+              padding: const EdgeInsets.only(right: 4),
               child: Center(
                 child: Text(
                   '$_remaining left today',
@@ -149,6 +285,15 @@ class _AskAiPageState extends State<_AskAiPage> {
                 ),
               ),
             ),
+          IconButton(
+            tooltip: _speak ? 'Voice on — tap to mute' : 'Voice off — tap to hear answers',
+            onPressed: _toggleSpeak,
+            icon: Icon(
+              _speak ? Icons.volume_up_rounded : Icons.volume_off_rounded,
+              color: _speak ? const Color(0xFF7C4DFF) : CustomColors.muted,
+            ),
+          ),
+          const SizedBox(width: 6),
         ],
       ),
       body: SafeArea(
@@ -264,9 +409,51 @@ class _AskAiPageState extends State<_AskAiPage> {
                   ),
                 ],
               )
-            : SelectableText(
+            : mine || m.error
+            ? SelectableText(
                 m.text,
                 style: TextStyle(color: fg, fontSize: 14.5, height: 1.45),
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SelectableText(
+                    m.text,
+                    style: TextStyle(color: fg, fontSize: 14.5, height: 1.45),
+                  ),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: () =>
+                          _speaking == m.text ? _stopSpeaking() : _say(m.text),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(6, 6, 2, 0),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              _speaking == m.text
+                                  ? Icons.stop_circle_rounded
+                                  : Icons.volume_up_rounded,
+                              size: 18,
+                              color: const Color(0xFF7C4DFF),
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              _speaking == m.text ? 'Stop' : 'Suno',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: Color(0xFF7C4DFF),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
       ),
     );
@@ -292,7 +479,9 @@ class _AskAiPageState extends State<_AskAiPage> {
             textInputAction: TextInputAction.send,
             onSubmitted: (_) => _ask(),
             decoration: InputDecoration(
-              hintText: 'Jaise: aaj ka collection kitna hai?',
+              hintText: _listening
+                  ? 'Boliye… sun raha hoon'
+                  : 'Likhiye ya mic dabakar boliye',
               counterText: '',
               filled: true,
               fillColor: CustomColors.surface,
@@ -312,6 +501,19 @@ class _AskAiPageState extends State<_AskAiPage> {
           ),
         ),
         const SizedBox(width: 8),
+        IconButton.filled(
+          tooltip: _listening ? 'Stop listening' : 'Ask by voice',
+          onPressed: _busy ? null : _toggleMic,
+          style: IconButton.styleFrom(
+            backgroundColor: _listening
+                ? CustomColors.error
+                : const Color(0xFF7C4DFF),
+            foregroundColor: Colors.white,
+            minimumSize: const Size(48, 48),
+          ),
+          icon: Icon(_listening ? Icons.stop_rounded : Icons.mic_rounded),
+        ),
+        const SizedBox(width: 6),
         IconButton.filled(
           tooltip: 'Send',
           onPressed: _busy ? null : _ask,
