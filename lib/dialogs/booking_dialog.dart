@@ -114,9 +114,9 @@ Future<bool?> showBookingDialog(
   // For an OTA, "Advance" is what the guest paid the OTA; the OTA pays the
   // hotel (paid − commission) later.
   String? otaSource;
+  OtaBooking? otaBooking; // the saved OTA booking this stay is for
   final otaCommissionController = TextEditingController();
   final otaPayoutController = TextEditingController();
-  final otaRefController = TextEditingController();
   bool otaCommissionTyped = false;
   bool otaPayoutTyped = false;
   int otaInt(TextEditingController c) => int.tryParse(c.text.trim()) ?? 0;
@@ -902,27 +902,22 @@ Future<bool?> showBookingDialog(
                 } else {
                   sourceRoom.copyFrom(room);
                 }
-                // OTA stay: keep an OTA record so OTA reports show what the
-                // OTA owes the hotel. The booking is already saved.
-                if (!future && otaSource != null) {
+                // OTA stay: update the chosen OTA booking with the room,
+                // amounts and dates, so OTA reports show what the OTA owes.
+                final picked = otaBooking;
+                if (!future && picked != null) {
                   try {
                     final paid = advance;
-                    await OtaStore.saveBooking(
-                      OtaBooking(
-                        id: OtaStore.newId(),
-                        platform: otaSource!,
-                        guestName: guestName,
-                        checkIn: dateOnly(room.bookingTime ?? DateTime.now()),
-                        days: days,
-                        bookingRef: otaRefController.text.trim(),
-                        rooms: '${room.roomNumber}',
-                        guests: 1 + extraGuests.length,
-                        amount: paid,
-                        commission: paid - otaInt(otaPayoutController),
-                        notes: 'Booked in Room ${room.roomNumber}',
-                        fromRoom: true,
-                      ),
-                    );
+                    picked
+                      ..guestName = guestName
+                      ..checkIn = dateOnly(room.bookingTime ?? DateTime.now())
+                      ..days = days
+                      ..rooms = '${room.roomNumber}'
+                      ..guests = 1 + extraGuests.length
+                      ..amount = paid
+                      ..commission = paid - otaInt(otaPayoutController)
+                      ..fromRoom = true;
+                    await OtaStore.saveBooking(picked);
                   } catch (_) {}
                 }
                 if (dialogContext.mounted) {
@@ -1595,46 +1590,76 @@ Future<bool?> showBookingDialog(
                           const CustomSectionTitle('Rent & payment'),
 
                           if (!futureMode() &&
-                              OtaStore.platforms.isNotEmpty) ...[
-                            const Padding(
-                              padding: EdgeInsets.only(left: 2, bottom: 8),
-                              child: Text(
-                                'Booking from',
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  color: CustomColors.muted,
+                              OtaStore.bookings.isNotEmpty) ...[
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 14),
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(12),
+                                onTap: () async {
+                                  final picked = await pickOtaBooking(
+                                    dialogContext,
+                                  );
+                                  if (picked == null) return;
+                                  updateBookingForm(() {
+                                    otaBooking = picked;
+                                    otaSource = picked.platform;
+                                    if (nameController.text.trim().isEmpty) {
+                                      nameController.text = picked.guestName;
+                                    }
+                                    daysController.text =
+                                        '${picked.days < 1 ? 1 : picked.days}';
+                                    advanceController.text = '${picked.amount}';
+                                    otaCommissionController.text =
+                                        picked.commission == 0
+                                        ? ''
+                                        : '${picked.commission}';
+                                    otaPayoutController.text =
+                                        '${picked.earning}';
+                                    otaCommissionTyped = picked.commission != 0;
+                                    otaPayoutTyped = false;
+                                    if (picked.commission == 0) recalcOta();
+                                  });
+                                },
+                                child: InputDecorator(
+                                  decoration: InputDecoration(
+                                    labelText: 'OTA booking (optional)',
+                                    prefixIcon: const Icon(
+                                      Icons.travel_explore_rounded,
+                                    ),
+                                    suffixIcon: otaBooking == null
+                                        ? const Icon(Icons.arrow_drop_down_rounded)
+                                        : IconButton(
+                                            tooltip: 'Remove — direct booking',
+                                            icon: const Icon(Icons.close_rounded),
+                                            onPressed: () => updateBookingForm(() {
+                                              otaBooking = null;
+                                              otaSource = null;
+                                            }),
+                                          ),
+                                    border: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    otaBooking == null
+                                        ? 'Direct booking — tap to pick an OTA booking'
+                                        : '${otaBooking!.platform} · '
+                                              '${otaBooking!.guestName.isEmpty ? 'Guest' : otaBooking!.guestName}'
+                                              '${otaBooking!.bookingRef.isEmpty ? '' : ' · ${otaBooking!.bookingRef}'}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontWeight: otaBooking == null
+                                          ? FontWeight.w400
+                                          : FontWeight.w700,
+                                      color: otaBooking == null
+                                          ? CustomColors.muted
+                                          : CustomColors.text,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: [
-                                for (final source in [
-                                  null,
-                                  ...OtaStore.platforms,
-                                ])
-                                  ChoiceChip(
-                                    showCheckmark: false,
-                                    selected: otaSource == source,
-                                    selectedColor: CustomColors.primary,
-                                    labelStyle: TextStyle(
-                                      fontWeight: FontWeight.w700,
-                                      color: otaSource == source
-                                          ? Colors.white
-                                          : CustomColors.text,
-                                    ),
-                                    label: Text(source ?? 'Direct'),
-                                    onSelected: (_) => updateBookingForm(() {
-                                      otaSource = source;
-                                      otaCommissionTyped = false;
-                                      otaPayoutTyped = false;
-                                      recalcOta();
-                                    }),
-                                  ),
-                              ],
-                            ),
-                            const SizedBox(height: 16),
                           ],
 
                           CustomTextField(
@@ -1730,14 +1755,6 @@ Future<bool?> showBookingDialog(
                                   ),
                                 ),
                               ],
-                            ),
-                            CustomTextField(
-                              controller: otaRefController,
-                              textInputAction: TextInputAction.next,
-                              decoration: InputDecoration(
-                                labelText: '$otaSource booking ID (optional)',
-                                prefixIcon: const Icon(Icons.tag_rounded),
-                              ),
                             ),
                             Builder(
                               builder: (_) {
@@ -1941,4 +1958,131 @@ Future<bool?> showBookingDialog(
       );
     },
   ).whenComplete(() => formClosed = true);
+}
+
+
+/// List of saved OTA bookings (from OTA bookings screen) to pick for a stay.
+/// Today's and upcoming check-ins first.
+Future<OtaBooking?> pickOtaBooking(BuildContext context) {
+  final today = DateTime(
+    DateTime.now().year,
+    DateTime.now().month,
+    DateTime.now().day,
+  );
+  final list = OtaStore.bookings.where((b) {
+    final out = b.checkOut;
+    return !DateTime(out.year, out.month, out.day).isBefore(today);
+  }).toList()
+    ..sort((a, b) {
+      final da = (a.checkIn.difference(today).inDays).abs();
+      final db = (b.checkIn.difference(today).inDays).abs();
+      return da.compareTo(db);
+    });
+  const months = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+  String d(DateTime x) => '${x.day} ${months[x.month - 1]}';
+  return showCustomBottomSheet<OtaBooking>(
+    context: context,
+    builder: (sheet) => SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(sheet).height * .7,
+          maxWidth: 520,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 16, 20, 4),
+              child: Text(
+                'Pick OTA booking',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 0, 20, 10),
+              child: Text(
+                'Bookings added in OTA bookings. Today and upcoming first.',
+                style: TextStyle(fontSize: 12.5, color: CustomColors.muted),
+              ),
+            ),
+            if (list.isEmpty)
+              const Padding(
+                padding: EdgeInsets.all(24),
+                child: Text(
+                  'No current or upcoming OTA booking. Add it in OTA bookings first.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: CustomColors.muted),
+                ),
+              )
+            else
+              Flexible(
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+                  itemCount: list.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 6),
+                  itemBuilder: (_, i) {
+                    final b = list[i];
+                    final isToday = DateTime(
+                          b.checkIn.year,
+                          b.checkIn.month,
+                          b.checkIn.day,
+                        ) ==
+                        today;
+                    return Material(
+                      color: isToday
+                          ? CustomColors.availableTint.withValues(alpha: .45)
+                          : CustomColors.surface,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        side: const BorderSide(color: CustomColors.border),
+                      ),
+                      child: ListTile(
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        onTap: () => Navigator.pop(sheet, b),
+                        leading: CircleAvatar(
+                          backgroundColor: CustomColors.primary.withValues(
+                            alpha: .1,
+                          ),
+                          child: Text(
+                            b.platform.isEmpty
+                                ? '?'
+                                : b.platform.substring(0, 1).toUpperCase(),
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w800,
+                              color: CustomColors.primary,
+                            ),
+                          ),
+                        ),
+                        title: Text(
+                          '${b.guestName.isEmpty ? 'Guest' : b.guestName} · ${b.platform}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        subtitle: Text(
+                          '${d(b.checkIn)} → ${d(b.checkOut)} · ${b.days}N'
+                          '${b.amount > 0 ? ' · ₹${b.amount}' : ''}'
+                          '${b.rooms.isEmpty ? '' : ' · Room ${b.rooms}'}'
+                          '${isToday ? ' · Today' : ''}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                      ),
+                    );
+                  },
+                ),
+              ),
+          ],
+        ),
+      ),
+    ),
+  );
 }

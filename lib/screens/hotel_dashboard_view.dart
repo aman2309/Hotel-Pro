@@ -48,8 +48,7 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
   bool _sidebarCollapsed = false;
   String? _status;
   int? _busyRoom;
-  // Home "OTA" filter: shows OTA bookings of one day instead of rooms.
-  bool _otaView = false;
+  // Home OTA strip: OTA bookings of one day, above the room cards.
   DateTime _otaDay = DateUtils.dateOnly(DateTime.now());
 
   @override
@@ -612,187 +611,250 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
     );
   }
 
-  /// Home OTA filter: day chips (Today, Tomorrow, pick a date) and that
-  /// day's OTA check-ins, guests staying and check-outs, with Edit / Delete.
-  List<Widget> _otaDaySlivers(BuildContext context) {
+  /// Home OTA strip above the room cards: day chips (Yesterday, Today,
+  /// Tomorrow, pick a date) and that day's OTA bookings as small cards.
+  /// Tap a booking to edit or delete it.
+  Widget _otaStrip(BuildContext context) {
     final today = DateUtils.dateOnly(DateTime.now());
     final day = _otaDay;
-    int countOn(DateTime d) => OtaStore.bookings
-        .where((b) => DateUtils.dateOnly(b.checkIn) == d)
-        .length;
-    final arriving = <OtaBooking>[];
-    final staying = <OtaBooking>[];
-    final leaving = <OtaBooking>[];
-    for (final b in OtaStore.bookings) {
-      final inD = DateUtils.dateOnly(b.checkIn);
-      final outD = DateUtils.dateOnly(b.checkOut);
-      if (inD == day) {
-        arriving.add(b);
-      } else if (outD == day) {
-        leaving.add(b);
-      } else if (inD.isBefore(day) && outD.isAfter(day)) {
-        staying.add(b);
-      }
-    }
-    int byIn(OtaBooking a, OtaBooking b) => a.guestName.compareTo(b.guestName);
-    arriving.sort(byIn);
-    staying.sort(byIn);
-    leaving.sort(byIn);
-
-    Widget dayChip(String label, DateTime d) {
-      final selected = d == day;
-      final n = countOn(d);
-      return Padding(
-        padding: const EdgeInsets.only(right: 8),
-        child: ChoiceChip(
-          showCheckmark: false,
-          selected: selected,
-          selectedColor: CustomColors.primary,
-          backgroundColor: CustomColors.surface,
-          side: const BorderSide(color: CustomColors.border),
-          labelStyle: TextStyle(
-            fontWeight: FontWeight.w700,
-            color: selected ? Colors.white : CustomColors.text,
-          ),
-          label: Text(n == 0 ? label : '$label · $n'),
-          onSelected: (_) => setState(() => _otaDay = d),
-        ),
-      );
-    }
-
-    final isCustom =
-        day != today && day != today.add(const Duration(days: 1)) &&
-        day != today.subtract(const Duration(days: 1));
     const months = [
       'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
       'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
     ];
     String label(DateTime d) => '${d.day} ${months[d.month - 1]}';
+    int countOn(DateTime d) => OtaStore.bookings
+        .where((b) => DateUtils.dateOnly(b.checkIn) == d)
+        .length;
+
+    // (booking, tag) for the day: check-in, staying or check-out.
+    final items = <(OtaBooking, String, Color)>[];
+    for (final b in OtaStore.bookings) {
+      final inD = DateUtils.dateOnly(b.checkIn);
+      final outD = DateUtils.dateOnly(b.checkOut);
+      if (inD == day) {
+        items.add((b, 'Check-in', CustomColors.available));
+      } else if (outD == day) {
+        items.add((b, 'Check-out', CustomColors.booked));
+      } else if (inD.isBefore(day) && outD.isAfter(day)) {
+        items.add((b, 'Staying', CustomColors.cleaning));
+      }
+    }
+    const order = {'Check-in': 0, 'Staying': 1, 'Check-out': 2};
+    items.sort((a, b) => order[a.$2]!.compareTo(order[b.$2]!));
 
     Future<void> refresh() async {
       await OtaStore.load();
       if (mounted) setState(() {});
     }
 
-    Widget group(String title, List<OtaBooking> list, Color color) =>
-        Column(
+    final isCustom = day != today &&
+        day != today.add(const Duration(days: 1)) &&
+        day != today.subtract(const Duration(days: 1));
+
+    Widget chip(String text, bool selected, VoidCallback onTap) => Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: ChoiceChip(
+        visualDensity: VisualDensity.compact,
+        showCheckmark: false,
+        selected: selected,
+        selectedColor: CustomColors.primary,
+        backgroundColor: CustomColors.surface,
+        side: const BorderSide(color: CustomColors.border),
+        labelStyle: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+          color: selected ? Colors.white : CustomColors.text,
+        ),
+        label: Text(text),
+        onSelected: (_) => onTap(),
+      ),
+    );
+
+    String dayText(String name, DateTime d) {
+      final n = countOn(d);
+      return n == 0 ? name : '$name · $n';
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+      child: CustomSurface(
+        padding: const EdgeInsets.fromLTRB(12, 10, 0, 10),
+        child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(4, 10, 4, 8),
-              child: Text(
-                '$title · ${list.length}',
-                style: TextStyle(
-                  fontWeight: FontWeight.w800,
-                  color: color,
+            Row(
+              children: [
+                const Icon(
+                  Icons.travel_explore_rounded,
+                  size: 18,
+                  color: CustomColors.primary,
                 ),
+                const SizedBox(width: 6),
+                const Text(
+                  'OTA bookings',
+                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
+                ),
+                const Spacer(),
+                IconButton(
+                  tooltip: 'Add OTA booking',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () async {
+                    if (await openOtaBookingForm(context)) await refresh();
+                  },
+                  icon: const Icon(Icons.add_circle_outline_rounded, size: 20),
+                ),
+                IconButton(
+                  tooltip: 'All OTA bookings',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _openOta,
+                  icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                ),
+                const SizedBox(width: 4),
+              ],
+            ),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  chip(
+                    dayText('Yesterday', today.subtract(const Duration(days: 1))),
+                    day == today.subtract(const Duration(days: 1)),
+                    () => setState(
+                      () => _otaDay = today.subtract(const Duration(days: 1)),
+                    ),
+                  ),
+                  chip(
+                    dayText('Today', today),
+                    day == today,
+                    () => setState(() => _otaDay = today),
+                  ),
+                  chip(
+                    dayText('Tomorrow', today.add(const Duration(days: 1))),
+                    day == today.add(const Duration(days: 1)),
+                    () => setState(
+                      () => _otaDay = today.add(const Duration(days: 1)),
+                    ),
+                  ),
+                  chip(isCustom ? '📅 ${label(day)}' : '📅 Date', isCustom, () async {
+                    final picked = await showDatePicker(
+                      context: context,
+                      initialDate: day,
+                      firstDate: DateTime(2020),
+                      lastDate: DateTime(2100),
+                    );
+                    if (picked != null && mounted) {
+                      setState(() => _otaDay = DateUtils.dateOnly(picked));
+                    }
+                  }),
+                  const SizedBox(width: 6),
+                ],
               ),
             ),
-            for (final b in list)
-              OtaBookingCard(
-                booking: b,
-                onEdit: () async {
-                  if (await openOtaBookingForm(context, booking: b)) {
-                    await refresh();
-                  }
-                },
-                onDelete: () async {
-                  if (await confirmDeleteOtaBooking(context, b)) {
-                    await refresh();
-                  }
-                },
-                onChanged: () => setState(() {}),
+            const SizedBox(height: 8),
+            if (items.isEmpty)
+              Padding(
+                padding: const EdgeInsets.only(left: 2, bottom: 2),
+                child: Text(
+                  'No OTA booking on ${label(day)}.',
+                  style: const TextStyle(fontSize: 12.5, color: CustomColors.muted),
+                ),
+              )
+            else
+              SizedBox(
+                height: 84,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.only(right: 12),
+                  itemCount: items.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 8),
+                  itemBuilder: (_, i) {
+                    final (b, tag, color) = items[i];
+                    return Material(
+                      color: color.withValues(alpha: .08),
+                      borderRadius: BorderRadius.circular(14),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () async {
+                          if (await openOtaBookingForm(context, booking: b)) {
+                            await refresh();
+                          }
+                        },
+                        child: Container(
+                          width: 170,
+                          padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: color.withValues(alpha: .25)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      b.platform,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w800,
+                                        color: CustomColors.primary,
+                                      ),
+                                    ),
+                                  ),
+                                  Text(
+                                    tag,
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: color,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                b.guestName.isEmpty ? 'Guest' : b.guestName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 14,
+                                ),
+                              ),
+                              const Spacer(),
+                              Text(
+                                '${label(b.checkIn)} → ${label(b.checkOut)}'
+                                '${b.rooms.isEmpty ? '' : ' · R ${b.rooms}'}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  color: CustomColors.muted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
               ),
           ],
-        );
-
-    return [
-      SliverToBoxAdapter(
-        child: SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-          child: Row(
-            children: [
-              dayChip('Yesterday', today.subtract(const Duration(days: 1))),
-              dayChip('Today', today),
-              dayChip('Tomorrow', today.add(const Duration(days: 1))),
-              ActionChip(
-                avatar: const Icon(Icons.calendar_month_rounded, size: 16),
-                backgroundColor: isCustom
-                    ? CustomColors.primary
-                    : CustomColors.surface,
-                side: const BorderSide(color: CustomColors.border),
-                labelStyle: TextStyle(
-                  fontWeight: FontWeight.w700,
-                  color: isCustom ? Colors.white : CustomColors.text,
-                ),
-                label: Text(isCustom ? label(day) : 'Pick date'),
-                onPressed: () async {
-                  final picked = await showDatePicker(
-                    context: context,
-                    initialDate: day,
-                    firstDate: DateTime(2020),
-                    lastDate: DateTime(2100),
-                  );
-                  if (picked != null && mounted) {
-                    setState(() => _otaDay = DateUtils.dateOnly(picked));
-                  }
-                },
-              ),
-              const SizedBox(width: 8),
-              ActionChip(
-                avatar: const Icon(Icons.add_rounded, size: 16),
-                side: const BorderSide(color: CustomColors.border),
-                backgroundColor: CustomColors.surface,
-                label: const Text('Add booking'),
-                onPressed: () async {
-                  if (await openOtaBookingForm(context)) await refresh();
-                },
-              ),
-            ],
-          ),
         ),
       ),
-      SliverPadding(
-        padding: const EdgeInsets.fromLTRB(12, 0, 12, 24),
-        sliver: SliverToBoxAdapter(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 760),
-              child: arriving.isEmpty && staying.isEmpty && leaving.isEmpty
-                  ? Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 40),
-                      child: Text(
-                        'No OTA booking on ${label(day)}.',
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(color: CustomColors.muted),
-                      ),
-                    )
-                  : Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (arriving.isNotEmpty)
-                          group('Check-in', arriving, CustomColors.available),
-                        if (staying.isNotEmpty)
-                          group('Staying', staying, CustomColors.cleaning),
-                        if (leaving.isNotEmpty)
-                          group('Check-out', leaving, CustomColors.booked),
-                      ],
-                    ),
-            ),
-          ),
-        ),
-      ),
-    ];
+    );
   }
 
   List<Widget> _home(BuildContext context, {bool web = false}) {
     final visible = widget.rooms
         .where((r) => _status == null || r.status == _status)
         .toList();
-    final ota = _otaView && _hasOta;
     return [
       SliverToBoxAdapter(child: web ? _kpiCards() : _statusTiles()),
+      if (_hasOta) SliverToBoxAdapter(child: _otaStrip(context)),
       SliverToBoxAdapter(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 3, 8, 3),
@@ -800,9 +862,7 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
             children: [
               Expanded(
                 child: Text(
-                  ota
-                      ? 'OTA bookings'
-                      : _status == null
+                  _status == null
                       ? 'All rooms · ${widget.rooms.length}'
                       : '${visible.length} rooms shown',
                   style: const TextStyle(
@@ -811,43 +871,16 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
                   ),
                 ),
               ),
-              if (_status != null && !ota)
+              if (_status != null)
                 CustomButton.text(
                   onPressed: () => setState(() => _status = null),
                   child: const Text('Show all'),
-                ),
-              if (_hasOta)
-                Padding(
-                  padding: const EdgeInsets.only(left: 4, right: 4),
-                  child: FilterChip(
-                    showCheckmark: false,
-                    selected: ota,
-                    avatar: Icon(
-                      Icons.travel_explore_rounded,
-                      size: 16,
-                      color: ota ? Colors.white : CustomColors.primary,
-                    ),
-                    label: Text(ota ? 'OTA ✕' : 'OTA'),
-                    labelStyle: TextStyle(
-                      fontWeight: FontWeight.w700,
-                      color: ota ? Colors.white : CustomColors.primary,
-                    ),
-                    selectedColor: CustomColors.primary,
-                    backgroundColor: CustomColors.surface,
-                    side: const BorderSide(color: CustomColors.border),
-                    onSelected: (on) => setState(() {
-                      _otaView = on;
-                      _otaDay = DateUtils.dateOnly(DateTime.now());
-                    }),
-                  ),
                 ),
             ],
           ),
         ),
       ),
-      if (ota)
-        ..._otaDaySlivers(context)
-      else if (visible.isEmpty)
+      if (visible.isEmpty)
         SliverFillRemaining(
           hasScrollBody: false,
           child: CustomEmptyState(
