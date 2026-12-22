@@ -13,11 +13,12 @@ import '../theme/custom_colors.dart';
 import '../widgets/custom_button.dart';
 import '../widgets/hotel_ui.dart';
 
-const _tomato = Color(0xFFE4572E);
-const _saffron = Color(0xFFF4A300);
-const _leaf = Color(0xFF23845A);
-const _berry = Color(0xFFB03054);
-const _cream = Color(0xFFFFF7EE);
+const _tomato = Color(0xFFDC7A5E);
+const _saffron = Color(0xFFEDB47E);
+const _leaf = Color(0xFF4C9473);
+const _berry = Color(0xFFA35C72);
+const _cream = Color(0xFFFFFAF5);
+const _ink = Color(0xFF4A3329);
 
 /// One sold food line, from a table bill or a room bill.
 class _Sale {
@@ -222,18 +223,20 @@ class _ReportsPageState extends State<RestaurantReportsPage> {
     return Scaffold(
       backgroundColor: _cream,
       appBar: AppBar(
-        backgroundColor: _tomato,
-        foregroundColor: Colors.white,
+        backgroundColor: const Color(0xFFFCE6DC),
+        foregroundColor: _ink,
         surfaceTintColor: Colors.transparent,
-        iconTheme: const IconThemeData(color: Colors.white),
+        iconTheme: const IconThemeData(color: _ink),
         flexibleSpace: const DecoratedBox(
           decoration: BoxDecoration(
-            gradient: LinearGradient(colors: [_tomato, _saffron]),
+            gradient: LinearGradient(
+              colors: [Color(0xFFFCE6DC), Color(0xFFFDF0DE)],
+            ),
           ),
         ),
         title: const Text(
           'Restaurant reports',
-          style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
+          style: TextStyle(color: _ink, fontWeight: FontWeight.w800),
         ),
       ),
       body: ValueListenableBuilder(
@@ -360,7 +363,7 @@ class RestaurantEarningCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(22),
         boxShadow: [
           BoxShadow(
-            color: _tomato.withValues(alpha: 0.25),
+            color: _tomato.withValues(alpha: 0.15),
             blurRadius: 16,
             offset: const Offset(0, 6),
           ),
@@ -396,7 +399,7 @@ class RestaurantEarningCard extends StatelessWidget {
                         ),
                         Expanded(
                           flex: math.max(1, ((1 - tableShare) * 1000).round()),
-                          child: Container(color: const Color(0xFF6B1F12)),
+                          child: Container(color: const Color(0xFF8E4A38)),
                         ),
                       ],
                     ),

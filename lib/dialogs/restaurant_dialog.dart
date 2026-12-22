@@ -41,28 +41,31 @@ Future<void> showRestaurantDialog(
 
 /// Warm restaurant colours.
 class _R {
-  static const cream = Color(0xFFFFF7EE);
-  static const tomato = Color(0xFFE4572E);
-  static const tomatoDark = Color(0xFFB8391A);
-  static const saffron = Color(0xFFF4A300);
-  static const leaf = Color(0xFF23845A);
-  static const leafTint = Color(0xFFDDF3E6);
-  static const amber = Color(0xFF9A5B00);
-  static const amberTint = Color(0xFFFFE6B8);
-  static const berry = Color(0xFFB03054);
-  static const berryTint = Color(0xFFFBDDE5);
+  // Soft, warm tones: easy on the eyes, still feel like a restaurant.
+  static const cream = Color(0xFFFFFAF5);
+  static const tomato = Color(0xFFDC7A5E);
+  static const tomatoDark = Color(0xFF9E5340);
+  static const saffron = Color(0xFFF2C48D);
+  static const ink = Color(0xFF4A3329);
+  static const inkMuted = Color(0xFF8A7064);
+  static const leaf = Color(0xFF4C9473);
+  static const leafTint = Color(0xFFEDF6F0);
+  static const amber = Color(0xFF9C6B2A);
+  static const amberTint = Color(0xFFFDF1DC);
+  static const berry = Color(0xFFA35C72);
+  static const berryTint = Color(0xFFF9EDF1);
   static const header = LinearGradient(
-    colors: [tomato, saffron],
+    colors: [Color(0xFFFCE6DC), Color(0xFFFDF0DE)],
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
   );
   static const categories = [
-    Color(0xFFE4572E),
-    Color(0xFF23845A),
-    Color(0xFFE08E00),
-    Color(0xFF7B4FD6),
-    Color(0xFF1F8FBF),
-    Color(0xFFB03054),
+    Color(0xFFD47F64),
+    Color(0xFF4C9473),
+    Color(0xFFC08D45),
+    Color(0xFF8A76C2),
+    Color(0xFF4F93B5),
+    Color(0xFFB06A80),
   ];
   static Color category(String? id) {
     final i = MenuStore.categories.indexWhere((c) => c.id == id);
@@ -405,15 +408,15 @@ class _RestaurantPageState extends State<_RestaurantPage> {
     return Scaffold(
       backgroundColor: _R.cream,
       appBar: AppBar(
-        backgroundColor: _R.tomato,
-        foregroundColor: Colors.white,
+        backgroundColor: const Color(0xFFFCE6DC),
+        foregroundColor: _R.ink,
         surfaceTintColor: Colors.transparent,
-        iconTheme: const IconThemeData(color: Colors.white),
-        actionsIconTheme: const IconThemeData(color: Colors.white),
+        iconTheme: const IconThemeData(color: _R.ink),
+        actionsIconTheme: const IconThemeData(color: _R.ink),
         titleTextStyle: const TextStyle(
           fontFamily: 'Poppins',
           fontSize: 18,
-          color: Colors.white,
+          color: _R.ink,
         ),
         flexibleSpace: const DecoratedBox(
           decoration: BoxDecoration(gradient: _R.header),
@@ -426,7 +429,7 @@ class _RestaurantPageState extends State<_RestaurantPage> {
                   ? 'Room ${target.room!.roomNumber}'
                   : 'Table ${target.table}',
               style: const TextStyle(
-                color: Colors.white,
+                color: _R.ink,
                 fontWeight: FontWeight.w800,
               ),
             ),
@@ -436,7 +439,7 @@ class _RestaurantPageState extends State<_RestaurantPage> {
                   : 'Restaurant bill · separate from rooms',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 12, color: Colors.white70),
+              style: const TextStyle(fontSize: 12, color: _R.inkMuted),
             ),
           ],
         ),
@@ -451,8 +454,8 @@ class _RestaurantPageState extends State<_RestaurantPage> {
                   padding: const EdgeInsets.only(right: 4),
                   child: FilledButton.icon(
                     style: FilledButton.styleFrom(
-                      backgroundColor: Colors.white,
-                      foregroundColor: _R.tomatoDark,
+                      backgroundColor: _R.tomato,
+                      foregroundColor: Colors.white,
                       visualDensity: VisualDensity.compact,
                     ),
                     onPressed: _openBill,
@@ -508,7 +511,7 @@ class _RestaurantPageState extends State<_RestaurantPage> {
                         showCheckmark: false,
                         selected: selected,
                         selectedColor: color,
-                        backgroundColor: color.withValues(alpha: 0.10),
+                        backgroundColor: color.withValues(alpha: 0.08),
                         side: BorderSide.none,
                         labelStyle: TextStyle(
                           color: selected ? Colors.white : color,
@@ -587,7 +590,7 @@ class _RestaurantPageState extends State<_RestaurantPage> {
                     child: Material(
                       color: _R.tomato,
                       elevation: 4,
-                      shadowColor: _R.tomato.withValues(alpha: 0.4),
+                      shadowColor: _R.tomato.withValues(alpha: 0.25),
                       borderRadius: BorderRadius.circular(18),
                       child: InkWell(
                         borderRadius: BorderRadius.circular(18),
@@ -1270,7 +1273,7 @@ class _ServePickerPageState extends State<_ServePickerPage> {
                     Padding(
                       padding: const EdgeInsets.only(left: 8, right: 10),
                       child: Material(
-                        color: Colors.black.withValues(alpha: 0.18),
+                        color: Colors.white,
                         shape: const CircleBorder(),
                         child: InkWell(
                           customBorder: const CircleBorder(),
@@ -1279,7 +1282,7 @@ class _ServePickerPageState extends State<_ServePickerPage> {
                             padding: EdgeInsets.all(8),
                             child: Icon(
                               Icons.arrow_back_rounded,
-                              color: Colors.white,
+                              color: _R.ink,
                               size: 22,
                             ),
                           ),
@@ -1293,7 +1296,7 @@ class _ServePickerPageState extends State<_ServePickerPage> {
                           const Text(
                             'Restaurant',
                             style: TextStyle(
-                              color: Colors.white,
+                              color: _R.ink,
                               fontSize: 19,
                               fontWeight: FontWeight.w800,
                             ),
@@ -1303,7 +1306,7 @@ class _ServePickerPageState extends State<_ServePickerPage> {
                                 ? 'All tables free'
                                 : '$running running · ₹$runningTotal',
                             style: const TextStyle(
-                              color: Colors.white70,
+                              color: _R.inkMuted,
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
                             ),
@@ -1385,14 +1388,14 @@ class _ServePickerPageState extends State<_ServePickerPage> {
         child: Tooltip(
           message: tooltip,
           child: Material(
-            color: Colors.white.withValues(alpha: 0.22),
+            color: Colors.white,
             shape: const CircleBorder(),
             child: InkWell(
               customBorder: const CircleBorder(),
               onTap: onTap,
               child: Padding(
                 padding: const EdgeInsets.all(9),
-                child: Icon(icon, size: 20, color: Colors.white),
+                child: Icon(icon, size: 20, color: _R.tomatoDark),
               ),
             ),
           ),
@@ -1419,7 +1422,7 @@ class _ServePickerPageState extends State<_ServePickerPage> {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Container(height: 4, color: color),
+        Container(height: 3, color: color.withValues(alpha: 0.55)),
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 10, 12, 2),
           child: Row(
@@ -1610,7 +1613,7 @@ class _MiniCard extends StatelessWidget {
                       style: TextStyle(
                         color: color,
                         fontSize: 17,
-                        fontWeight: FontWeight.w900,
+                        fontWeight: FontWeight.w800,
                       ),
                     ),
                   ),
