@@ -6,6 +6,7 @@ import '../models/room.dart';
 import '../stores/menu_store.dart';
 import '../stores/restaurant_bill_store.dart';
 import 'restaurant_bills_page.dart';
+import 'restaurant_reports.dart';
 import '../theme/custom_colors.dart';
 import '../widgets/custom_bottom_sheet.dart';
 import '../widgets/custom_button.dart';
@@ -1308,6 +1309,14 @@ class _ServePickerPageState extends State<_ServePickerPage> {
                           ),
                         ],
                       ),
+                    ),
+                    _headerIcon(
+                      Icons.insights_rounded,
+                      'Reports',
+                      () async {
+                        await showRestaurantReports(context);
+                        if (mounted) setState(() {});
+                      },
                     ),
                     _headerIcon(
                       Icons.receipt_long_rounded,

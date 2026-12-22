@@ -14,6 +14,7 @@ import '../stores/bill_store.dart';
 import '../stores/hotel_settings_store.dart';
 import 'bill_preview_dialog.dart';
 import 'ota_bookings_dialog.dart';
+import 'restaurant_reports.dart';
 import '../stores/ota_store.dart';
 import '../services/document_output.dart';
 
@@ -917,6 +918,7 @@ class _ReportsPanelState extends State<ReportsPanel> {
           ],
         ),
         OtaReportSection(from: fromDate, to: toDate),
+        RestaurantReportSection(from: fromDate, to: toDate),
         CustomSectionTitle(
           selectedBills.isEmpty ? "Bills" : "Bills (${selectedBills.length})",
           trailing: selectedBills.isEmpty
