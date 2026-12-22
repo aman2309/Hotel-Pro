@@ -12,6 +12,57 @@ Future<void> showOtaBookingsDialog(BuildContext context) =>
       MaterialPageRoute<void>(builder: (_) => const _OtaBookingsPage()),
     );
 
+/// Add or edit one OTA booking. True when it was saved or deleted.
+Future<bool> openOtaBookingForm(
+  BuildContext context, {
+  OtaBooking? booking,
+}) async {
+  await OtaStore.load();
+  if (!context.mounted || (booking == null && OtaStore.platforms.isEmpty)) {
+    return false;
+  }
+  final changed = await Navigator.of(context).push<bool>(
+    MaterialPageRoute(
+      builder: (_) => _BookingForm(
+        booking: booking,
+        platform: booking?.platform ?? OtaStore.platforms.first,
+      ),
+    ),
+  );
+  return changed == true;
+}
+
+/// Asks, then deletes the booking. True when deleted.
+Future<bool> confirmDeleteOtaBooking(
+  BuildContext context,
+  OtaBooking b,
+) async {
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (d) => AlertDialog(
+      title: const Text('Delete booking?'),
+      content: Text(
+        'The ${b.platform} booking of '
+        '${b.guestName.isEmpty ? 'this guest' : b.guestName} will be removed.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(d, false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: CustomColors.error),
+          onPressed: () => Navigator.pop(d, true),
+          child: const Text('Delete'),
+        ),
+      ],
+    ),
+  );
+  if (ok != true) return false;
+  await OtaStore.deleteBooking(b.id);
+  return true;
+}
+
 const _months = [
   'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
   'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
@@ -486,7 +537,28 @@ class _OtaBookingsPageState extends State<_OtaBookingsPage> {
     ],
   );
 
-  Widget _card(OtaBooking b) {
+  Widget _card(OtaBooking b) => OtaBookingCard(
+    booking: b,
+    onEdit: () => _edit(b),
+    onDelete: () => _deleteBooking(b),
+  );
+}
+
+/// One OTA booking: OTA, guest, dates, rooms, earning, Edit / Delete.
+class OtaBookingCard extends StatelessWidget {
+  const OtaBookingCard({
+    super.key,
+    required this.booking,
+    required this.onEdit,
+    required this.onDelete,
+  });
+  final OtaBooking booking;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final b = booking;
     final color = _colorOf(b.platform);
     final today = DateUtils.dateOnly(DateTime.now());
     final staying =
@@ -496,7 +568,7 @@ class _OtaBookingsPageState extends State<_OtaBookingsPage> {
       padding: const EdgeInsets.only(bottom: 10),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
-        onTap: () => _edit(b),
+        onTap: () => onEdit(),
         child: CustomSurface(
           padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
           child: Column(
@@ -606,13 +678,13 @@ class _OtaBookingsPageState extends State<_OtaBookingsPage> {
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
                   TextButton.icon(
-                    onPressed: () => _edit(b),
+                    onPressed: () => onEdit(),
                     icon: const Icon(Icons.edit_outlined, size: 18),
                     label: const Text('Edit'),
                   ),
                   const SizedBox(width: 4),
                   TextButton.icon(
-                    onPressed: () => _deleteBooking(b),
+                    onPressed: () => onDelete(),
                     style: TextButton.styleFrom(
                       foregroundColor: CustomColors.error,
                     ),
@@ -727,9 +799,9 @@ class _BookingFormState extends State<_BookingForm> {
       widget.booking?.checkIn ?? DateUtils.dateOnly(DateTime.now());
   late final _guest = TextEditingController(text: widget.booking?.guestName);
   late final _ref = TextEditingController(text: widget.booking?.bookingRef);
-  late final _days = TextEditingController(
-    text: '${widget.booking?.days ?? 1}',
-  );
+  late DateTime _checkOut =
+      widget.booking?.checkOut ?? _checkIn.add(const Duration(days: 1));
+  int get _nights => _checkOut.difference(_checkIn).inDays;
   late final _rooms = TextEditingController(text: widget.booking?.rooms);
   late final _guests = TextEditingController(
     text: '${widget.booking?.guests ?? 1}',
@@ -760,31 +832,63 @@ class _BookingFormState extends State<_BookingForm> {
   @override
   void dispose() {
     for (final c in [
-      _guest, _ref, _days, _rooms, _guests, _amount, _commission, _notes,
+      _guest, _ref, _rooms, _guests, _amount, _commission, _notes,
     ]) {
       c.dispose();
     }
     super.dispose();
   }
 
-  Future<void> _pickDate() async {
+  Future<void> _pickDate({required bool checkOut}) async {
     final picked = await showDatePicker(
       context: context,
-      initialDate: _checkIn,
-      firstDate: DateTime(2020),
+      initialDate: checkOut ? _checkOut : _checkIn,
+      firstDate: checkOut ? _checkIn.add(const Duration(days: 1)) : DateTime(2020),
       lastDate: DateTime(2100),
     );
-    if (picked != null) setState(() => _checkIn = picked);
+    if (picked == null) return;
+    setState(() {
+      if (checkOut) {
+        _checkOut = DateUtils.dateOnly(picked);
+      } else {
+        // Keep the same number of nights when check-in moves.
+        final nights = _nights < 1 ? 1 : _nights;
+        _checkIn = DateUtils.dateOnly(picked);
+        _checkOut = _checkIn.add(Duration(days: nights));
+      }
+    });
   }
 
+  Widget _dateBox(String label, DateTime date, IconData icon, VoidCallback onTap) =>
+      Padding(
+        padding: const EdgeInsets.only(bottom: 14),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: onTap,
+          child: InputDecorator(
+            decoration: InputDecoration(
+              labelText: label,
+              prefixIcon: Icon(icon),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+            child: Text(
+              _date(date),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ),
+        ),
+      );
+
   Future<void> _save() async {
-    final days = int.tryParse(_days.text.trim()) ?? 0;
+    final days = _nights;
     if (_guest.text.trim().isEmpty) {
       setState(() => _error = 'Enter the guest name.');
       return;
     }
     if (days < 1 || days > 365) {
-      setState(() => _error = 'Nights must be 1 to 365.');
+      setState(() => _error = 'Check-out must be 1 to 365 days after check-in.');
       return;
     }
     final booking = OtaBooking(
@@ -882,8 +986,6 @@ class _BookingFormState extends State<_BookingForm> {
       ...OtaStore.platforms,
       _platform,
     }.toList();
-    final days = int.tryParse(_days.text.trim()) ?? 1;
-    final checkOut = _checkIn.add(Duration(days: days < 1 ? 1 : days));
     return Scaffold(
       backgroundColor: CustomColors.background,
       appBar: AppBar(
@@ -942,42 +1044,34 @@ class _BookingFormState extends State<_BookingForm> {
                 caps: TextCapitalization.words,
               ),
               _field(_ref, 'OTA booking ID (optional)', Icons.tag_rounded),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 14),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(12),
-                  onTap: _pickDate,
-                  child: InputDecorator(
-                    decoration: InputDecoration(
-                      labelText: 'Check-in date',
-                      prefixIcon: const Icon(Icons.calendar_month_rounded),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
+              Row(
+                children: [
+                  Expanded(
+                    child: _dateBox(
+                      'Check-in',
+                      _checkIn,
+                      Icons.login_rounded,
+                      () => _pickDate(checkOut: false),
                     ),
-                    child: Text(_date(_checkIn)),
                   ),
-                ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: _dateBox(
+                      'Check-out',
+                      _checkOut,
+                      Icons.logout_rounded,
+                      () => _pickDate(checkOut: true),
+                    ),
+                  ),
+                ],
               ),
               Row(
                 children: [
                   Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.only(bottom: 14),
-                      child: TextField(
-                        controller: _days,
-                        onChanged: (_) => setState(() {}),
-                        keyboardType: TextInputType.number,
-                        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                        decoration: InputDecoration(
-                          labelText: 'Nights',
-                          prefixIcon: const Icon(Icons.nights_stay_outlined),
-                          helperText: 'Check-out: ${_date(checkOut)}',
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                      ),
+                    child: _field(
+                      _rooms,
+                      'Room no. (optional)',
+                      Icons.meeting_room_outlined,
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -990,11 +1084,6 @@ class _BookingFormState extends State<_BookingForm> {
                     ),
                   ),
                 ],
-              ),
-              _field(
-                _rooms,
-                'Room number(s) (optional)',
-                Icons.meeting_room_outlined,
               ),
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
