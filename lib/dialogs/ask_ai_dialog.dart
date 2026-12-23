@@ -113,8 +113,11 @@ class _AskAiPageState extends State<_AskAiPage> {
   static String _spoken(String text, {required bool hindi}) {
     final rupees = hindi ? 'रुपये' : 'rupees';
     return text
-        // 1,25,000 → 125000 and 500.00 → 500
-        .replaceAll(RegExp(r'(?<=\d),(?=\d)'), '')
+        // 1,25,000 → 125000 (not room lists like 101,102); 500.00 → 500
+        .replaceAllMapped(
+          RegExp(r'(?<![\d,])\d{1,2}(?:,\d{2})*,\d{3}(?![\d,]*\d)'),
+          (m) => m[0]!.replaceAll(',', ''),
+        )
         .replaceAll(RegExp(r'(?<=\d)\.00?(?!\d)'), '')
         .replaceAllMapped(
           RegExp(r'(?:₹|\bRs\.?|\bINR)\s*(-?\d+(?:\.\d+)?)', caseSensitive: false),
