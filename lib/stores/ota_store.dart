@@ -17,6 +17,8 @@ class OtaBooking {
     this.rooms = '',
     this.guests = 1,
     this.amount = 0,
+    this.perDay = 0,
+    this.advance,
     this.commission = 0,
     this.notes = '',
     this.received = false,
@@ -31,21 +33,40 @@ class OtaBooking {
   String bookingRef;
   String rooms;
   int guests;
-  /// Total the OTA booking is worth (₹).
+  /// Total the OTA booking is worth (₹) for all days.
   int amount;
 
-  /// OTA commission on it (₹). Earning = amount − commission.
+  /// Room rent per day (₹); 0 on older bookings, see [ratePerDay].
+  int perDay;
+
+  /// What the guest already paid the OTA (₹). Null on older bookings, where
+  /// the whole amount was taken as paid to the OTA.
+  int? advance;
+
+  /// OTA commission on the total (₹). Earning = amount − commission.
   int commission;
   String notes;
 
-  /// True once the OTA has paid the hotel its share ([earning]).
+  /// True once the [payout] is settled with the OTA.
   bool received;
 
   /// Made from Book room (source = this OTA), not added by hand.
   bool fromRoom;
 
-  /// What the OTA pays the hotel: guest paid to OTA − commission.
+  int get ratePerDay =>
+      perDay > 0 ? perDay : (amount / (days < 1 ? 1 : days)).round();
+
+  int get otaAdvance => advance ?? amount;
+
+  /// What the hotel keeps from this booking.
   int get earning => amount - commission;
+
+  /// What the OTA pays the hotel. Negative: the hotel owes the OTA, because
+  /// its commission is more than the advance it collected.
+  int get payout => otaAdvance - commission;
+
+  /// What the guest still pays at the hotel.
+  int get atHotel => amount > otaAdvance ? amount - otaAdvance : 0;
 
   DateTime get checkOut => checkIn.add(Duration(days: days < 1 ? 1 : days));
 
@@ -59,6 +80,8 @@ class OtaBooking {
     'rooms': rooms,
     'guests': guests,
     'amount': amount,
+    'perDay': perDay,
+    if (advance != null) 'advance': advance,
     'commission': commission,
     'notes': notes,
     'received': received,
@@ -79,6 +102,8 @@ class OtaBooking {
       rooms: '${j['rooms'] ?? ''}',
       guests: n('guests', 1),
       amount: n('amount', 0),
+      perDay: n('perDay', 0),
+      advance: (j['advance'] as num?)?.toInt(),
       commission: n('commission', 0),
       notes: '${j['notes'] ?? ''}',
       received: j['received'] == true,
@@ -157,6 +182,10 @@ class OtaStore {
     );
     await HotelCloudSyncService.instance.notifyLocalChanged();
   }
+
+  /// The OTA's usual commission (₹) on a booking [total]; 0 when no % is set.
+  static int usualCommission(String? platform, int total) =>
+      (total * (commissionPct[platform] ?? 0) / 100).round();
 
   static bool hasPlatform(String name) =>
       platforms.any((p) => p.toLowerCase() == name.trim().toLowerCase());

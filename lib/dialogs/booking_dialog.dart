@@ -112,20 +112,25 @@ Future<bool?> showBookingDialog(
 
   // Booking source: null = direct, else the OTA the booking came from.
   // For an OTA, "Advance" is what the guest paid the OTA; the OTA pays the
-  // hotel (paid − commission) later.
+  // hotel (advance − commission) later. Commission is on the full stay rent.
   String? otaSource;
   OtaBooking? otaBooking; // the saved OTA booking this stay is for
   final otaCommissionController = TextEditingController();
   final otaPayoutController = TextEditingController();
   bool otaCommissionTyped = false;
   bool otaPayoutTyped = false;
+  // Rent, days and advance before an OTA booking was picked: its fallback
+  // rent, and restored when the OTA booking is removed.
+  (String, String, String)? beforeOta;
   int otaInt(TextEditingController c) => int.tryParse(c.text.trim()) ?? 0;
   void recalcOta() {
     if (otaSource == null) return;
     final paid = otaInt(advanceController);
     if (!otaCommissionTyped && !otaPayoutTyped) {
-      final pct = OtaStore.commissionPct[otaSource] ?? 0;
-      final commission = (paid * pct / 100).round();
+      final commission = OtaStore.usualCommission(
+        otaSource,
+        otaInt(rentController) * otaInt(daysController),
+      );
       otaCommissionController.text = commission == 0 ? '' : '$commission';
     }
     if (otaPayoutTyped) {
@@ -596,10 +601,13 @@ Future<bool?> showBookingDialog(
               );
               if (picked != null && dialogContext.mounted) {
                 updateBookingForm(
-                  () => daysController.text = picked
-                      .difference(selectedBookingDate)
-                      .inDays
-                      .toString(),
+                  () {
+                    daysController.text = picked
+                        .difference(selectedBookingDate)
+                        .inDays
+                        .toString();
+                    recalcOta();
+                  },
                 );
               }
             }
@@ -914,7 +922,9 @@ Future<bool?> showBookingDialog(
                       ..days = days
                       ..rooms = '${room.roomNumber}'
                       ..guests = 1 + extraGuests.length
-                      ..amount = paid
+                      ..perDay = bookingRate
+                      ..amount = bookingRate * days
+                      ..advance = paid
                       ..commission = paid - otaInt(otaPayoutController)
                       ..fromRoom = true;
                     await OtaStore.saveBooking(picked);
@@ -1601,6 +1611,16 @@ Future<bool?> showBookingDialog(
                                   );
                                   if (picked == null) return;
                                   updateBookingForm(() {
+                                    beforeOta ??= (
+                                      rentController.text,
+                                      daysController.text,
+                                      advanceController.text,
+                                    );
+                                    // The OTA booking's rent, else the room's
+                                    // own rent (empty when it has none).
+                                    rentController.text = picked.ratePerDay > 0
+                                        ? '${picked.ratePerDay}'
+                                        : beforeOta!.$1;
                                     otaBooking = picked;
                                     otaSource = picked.platform;
                                     if (nameController.text.trim().isEmpty) {
@@ -1608,14 +1628,23 @@ Future<bool?> showBookingDialog(
                                     }
                                     daysController.text =
                                         '${picked.days < 1 ? 1 : picked.days}';
-                                    advanceController.text = '${picked.amount}';
+                                    advanceController.text =
+                                        '${picked.otaAdvance}';
                                     otaCommissionController.text =
                                         picked.commission == 0
                                         ? ''
                                         : '${picked.commission}';
                                     otaPayoutController.text =
-                                        '${picked.earning}';
-                                    otaCommissionTyped = picked.commission != 0;
+                                        '${picked.payout}';
+                                    // Same as the usual %: keep it automatic
+                                    // when rent or days change.
+                                    otaCommissionTyped =
+                                        picked.commission != 0 &&
+                                        picked.commission !=
+                                            OtaStore.usualCommission(
+                                              picked.platform,
+                                              picked.amount,
+                                            );
                                     otaPayoutTyped = false;
                                     if (picked.commission == 0) recalcOta();
                                   });
@@ -1634,6 +1663,14 @@ Future<bool?> showBookingDialog(
                                             onPressed: () => updateBookingForm(() {
                                               otaBooking = null;
                                               otaSource = null;
+                                              final before = beforeOta;
+                                              if (before != null) {
+                                                rentController.text = before.$1;
+                                                daysController.text = before.$2;
+                                                advanceController.text =
+                                                    before.$3;
+                                                beforeOta = null;
+                                              }
                                             }),
                                           ),
                                     border: OutlineInputBorder(
@@ -1665,7 +1702,7 @@ Future<bool?> showBookingDialog(
                           CustomTextField(
                             controller: rentController,
                             focusNode: rentFocus,
-                            onChanged: (_) => updateBookingForm(() {}),
+                            onChanged: (_) => updateBookingForm(recalcOta),
                             keyboardType: TextInputType.number,
                             textInputAction: TextInputAction.next,
                             decoration: const InputDecoration(
@@ -1679,7 +1716,7 @@ Future<bool?> showBookingDialog(
 
                           CustomTextField(
                             controller: daysController,
-                            onChanged: (_) => updateBookingForm(() {}),
+                            onChanged: (_) => updateBookingForm(recalcOta),
                             focusNode: daysFocus,
                             keyboardType: TextInputType.number,
                             textInputAction: TextInputAction.next,
@@ -1773,9 +1810,12 @@ Future<bool?> showBookingDialog(
                                     borderRadius: BorderRadius.circular(12),
                                   ),
                                   child: Text(
-                                    'Guest pays at hotel: ₹${atHotel < 0 ? 0 : atHotel}'
-                                    '  ·  $otaSource will pay us: '
-                                    '₹${otaInt(otaPayoutController)}',
+                                    'Total: ₹$rent × ${stayDays()} days = ₹${rent * stayDays()}\n'
+                                    'Advance paid to $otaSource: - ₹${otaInt(advanceController)}\n'
+                                    'Guest pays at hotel: ₹${atHotel < 0 ? 0 : atHotel}\n'
+                                    '$otaSource commission: ₹${otaInt(otaCommissionController)}\n'
+                                    '${otaInt(otaPayoutController) < 0 ? 'We pay $otaSource' : '$otaSource will pay us'}: '
+                                    '₹${otaInt(otaPayoutController).abs()}',
                                     style: const TextStyle(
                                       fontWeight: FontWeight.w700,
                                       color: CustomColors.available,

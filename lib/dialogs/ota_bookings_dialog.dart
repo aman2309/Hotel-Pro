@@ -69,6 +69,7 @@ const _months = [
 ];
 String _date(DateTime d) => '${d.day} ${_months[d.month - 1]} ${d.year}';
 String _money(int v) {
+  if (v < 0) return '-${_money(-v)}';
   final s = v.toString();
   if (s.length <= 3) return '₹$s';
   final last = s.substring(s.length - 3);
@@ -800,6 +801,18 @@ class OtaBookingCard extends StatelessWidget {
                   ),
                 ],
               ),
+              if (b.amount > 0) ...[
+                const SizedBox(height: 6),
+                Text(
+                  '${_money(b.ratePerDay)}/day · total ${_money(b.amount)} · '
+                  'advance ${_money(b.otaAdvance)} · '
+                  'guest pays ${_money(b.atHotel)}',
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
               if (b.notes.isNotEmpty) ...[
                 const SizedBox(height: 6),
                 Text(
@@ -814,7 +827,7 @@ class OtaBookingCard extends StatelessWidget {
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
-                  if (b.earning != 0)
+                  if (b.payout != 0)
                     Expanded(
                       child: Align(
                         alignment: Alignment.centerLeft,
@@ -835,9 +848,9 @@ class OtaBookingCard extends StatelessWidget {
                             size: 18,
                           ),
                           label: Text(
-                            b.received
-                                ? 'Received ${_money(b.earning)}'
-                                : 'To receive ${_money(b.earning)}',
+                            b.payout < 0
+                                ? '${b.received ? 'Paid' : 'To pay'} ${b.platform} ${_money(-b.payout)}'
+                                : '${b.received ? 'Received' : 'To receive'} ${_money(b.payout)}',
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
@@ -985,32 +998,56 @@ class _BookingFormState extends State<_BookingForm> {
       widget.booking?.checkIn ?? DateUtils.dateOnly(DateTime.now());
   late final _guest = TextEditingController(text: widget.booking?.guestName);
   late final _ref = TextEditingController(text: widget.booking?.bookingRef);
-  late DateTime _checkOut =
-      widget.booking?.checkOut ?? _checkIn.add(const Duration(days: 1));
-  int get _nights => _checkOut.difference(_checkIn).inDays;
+  late final _days = TextEditingController(
+    text: '${widget.booking?.days ?? 1}',
+  );
+  int get _nights => _int(_days);
+  DateTime get _checkOut =>
+      DateTime(_checkIn.year, _checkIn.month, _checkIn.day + _nights);
+  static int _int(TextEditingController c) => int.tryParse(c.text.trim()) ?? 0;
   late final _rooms = TextEditingController(text: widget.booking?.rooms);
   late final _guests = TextEditingController(
     text: '${widget.booking?.guests ?? 1}',
   );
-  late final _amount = TextEditingController(
-    text: widget.booking == null || widget.booking!.amount == 0
+  late final _perDay = TextEditingController(
+    text: widget.booking == null || widget.booking!.ratePerDay == 0
         ? ''
-        : '${widget.booking!.amount}',
+        : '${widget.booking!.ratePerDay}',
   );
+  late final _advance = TextEditingController(
+    text: widget.booking == null || widget.booking!.otaAdvance == 0
+        ? ''
+        : '${widget.booking!.otaAdvance}',
+  );
+
+  /// Per day × days. An older booking whose total does not divide evenly
+  /// keeps its exact total until the rent or days change.
+  int get _total {
+    final b = widget.booking;
+    if (b != null && _int(_perDay) == b.ratePerDay && _nights == b.days) {
+      return b.amount;
+    }
+    return _int(_perDay) * _nights;
+  }
   late final _commission = TextEditingController(
     text: widget.booking == null || widget.booking!.commission == 0
         ? ''
         : '${widget.booking!.commission}',
   );
-  late bool _commissionTyped = (widget.booking?.commission ?? 0) > 0;
+  // A saved commission that differs from the OTA's usual % was typed by hand.
+  late bool _commissionTyped =
+      (widget.booking?.commission ?? 0) > 0 &&
+      widget.booking!.commission !=
+          OtaStore.usualCommission(
+            widget.booking!.platform,
+            widget.booking!.amount,
+          );
   late final _notes = TextEditingController(text: widget.booking?.notes);
 
   /// Fills commission from the OTA's usual % until the owner types one.
   void _autoCommission() {
     if (_commissionTyped) return;
-    final pct = OtaStore.commissionPct[_platform] ?? 0;
-    final amount = int.tryParse(_amount.text.trim()) ?? 0;
-    final value = (amount * pct / 100).round();
+    final value = OtaStore.usualCommission(_platform, _total);
     _commission.text = value == 0 ? '' : '$value';
   }
   String? _error;
@@ -1018,7 +1055,8 @@ class _BookingFormState extends State<_BookingForm> {
   @override
   void dispose() {
     for (final c in [
-      _guest, _ref, _rooms, _guests, _amount, _commission, _notes,
+      _guest, _ref, _days, _rooms, _guests, _perDay, _advance, _commission,
+      _notes,
     ]) {
       c.dispose();
     }
@@ -1028,24 +1066,30 @@ class _BookingFormState extends State<_BookingForm> {
   Future<void> _pickDate({required bool checkOut}) async {
     final picked = await showDatePicker(
       context: context,
-      initialDate: checkOut ? _checkOut : _checkIn,
-      firstDate: checkOut ? _checkIn.add(const Duration(days: 1)) : DateTime(2020),
+      initialDate: checkOut && _nights > 0
+          ? _checkOut
+          : checkOut
+          ? DateTime(_checkIn.year, _checkIn.month, _checkIn.day + 1)
+          : _checkIn,
+      firstDate: checkOut
+          ? DateTime(_checkIn.year, _checkIn.month, _checkIn.day + 1)
+          : DateTime(2020),
       lastDate: DateTime(2100),
     );
     if (picked == null) return;
     setState(() {
       if (checkOut) {
-        _checkOut = DateUtils.dateOnly(picked);
+        _days.text =
+            '${(picked.difference(DateUtils.dateOnly(_checkIn)).inHours / 24).round()}';
+        _autoCommission();
       } else {
-        // Keep the same number of nights when check-in moves.
-        final nights = _nights < 1 ? 1 : _nights;
+        // Days stay the same; check-out moves with check-in.
         _checkIn = DateUtils.dateOnly(picked);
-        _checkOut = _checkIn.add(Duration(days: nights));
       }
     });
   }
 
-  Widget _dateBox(String label, DateTime date, IconData icon, VoidCallback onTap) =>
+  Widget _dateBox(String label, String value, IconData icon, VoidCallback onTap) =>
       Padding(
         padding: const EdgeInsets.only(bottom: 14),
         child: InkWell(
@@ -1058,7 +1102,7 @@ class _BookingFormState extends State<_BookingForm> {
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
             ),
             child: Text(
-              _date(date),
+              value,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontWeight: FontWeight.w600),
@@ -1074,7 +1118,13 @@ class _BookingFormState extends State<_BookingForm> {
       return;
     }
     if (days < 1 || days > 365) {
-      setState(() => _error = 'Check-out must be 1 to 365 days after check-in.');
+      setState(() => _error = 'Enter days between 1 and 365.');
+      return;
+    }
+    if (_total > 0 && _int(_advance) > _total) {
+      setState(
+        () => _error = 'Advance cannot be more than the total ${_money(_total)}.',
+      );
       return;
     }
     final booking = OtaBooking(
@@ -1086,8 +1136,10 @@ class _BookingFormState extends State<_BookingForm> {
       bookingRef: _ref.text.trim(),
       rooms: _rooms.text.trim(),
       guests: int.tryParse(_guests.text.trim()) ?? 1,
-      amount: int.tryParse(_amount.text.trim()) ?? 0,
-      commission: int.tryParse(_commission.text.trim()) ?? 0,
+      amount: _total,
+      perDay: _int(_perDay),
+      advance: _int(_advance),
+      commission: _int(_commission),
       notes: _notes.text.trim(),
       received: widget.booking?.received ?? false,
       fromRoom: widget.booking?.fromRoom ?? false,
@@ -1145,6 +1197,77 @@ class _BookingFormState extends State<_BookingForm> {
       ),
     ),
   );
+
+  /// The bill: total for all days, less the advance, and the OTA's side.
+  Widget _bill() {
+    final total = _total;
+    final advance = _int(_advance);
+    final commission = _int(_commission);
+    final left = total > advance ? total - advance : 0;
+    final payout = advance - commission;
+    Widget row(String label, String value, {Color? color, bool bold = false}) =>
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 3),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontWeight: bold ? FontWeight.w700 : FontWeight.w500,
+                  ),
+                ),
+              ),
+              Text(
+                value,
+                style: TextStyle(
+                  fontWeight: bold ? FontWeight.w800 : FontWeight.w600,
+                  color: color,
+                ),
+              ),
+            ],
+          ),
+        );
+    return Padding(
+      padding: const EdgeInsets.only(top: 6, bottom: 14),
+      child: CustomSurface(
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+        child: Column(
+          children: [
+            row(
+              'Total (${_money(_int(_perDay))} × $_nights ${_nights == 1 ? 'day' : 'days'})',
+              _money(total),
+              bold: true,
+            ),
+            row('Advance paid to $_platform', '- ${_money(advance)}'),
+            row(
+              'Guest pays at hotel',
+              _money(left),
+              bold: true,
+              color: CustomColors.cleaning,
+            ),
+            const Divider(height: 16),
+            row(
+              '$_platform commission',
+              '- ${_money(commission)}',
+              color: CustomColors.error,
+            ),
+            row(
+              payout < 0 ? 'You pay $_platform' : '$_platform will pay you',
+              _money(payout.abs()),
+              color: payout < 0 ? CustomColors.error : null,
+            ),
+            row(
+              'Your earning',
+              _money(total - commission),
+              bold: true,
+              color: CustomColors.available,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   Widget _moneyField(
     TextEditingController c,
@@ -1233,25 +1356,32 @@ class _BookingFormState extends State<_BookingForm> {
               ),
               _field(_ref, 'OTA booking ID (optional)', Icons.tag_rounded),
               Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Expanded(
                     child: _dateBox(
                       'Check-in',
-                      _checkIn,
+                      _date(_checkIn),
                       Icons.login_rounded,
                       () => _pickDate(checkOut: false),
                     ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
-                    child: _dateBox(
-                      'Check-out',
-                      _checkOut,
-                      Icons.logout_rounded,
-                      () => _pickDate(checkOut: true),
+                    child: _moneyField(
+                      _days,
+                      'Days',
+                      Icons.nights_stay_outlined,
+                      (_) => setState(_autoCommission),
                     ),
                   ),
                 ],
+              ),
+              _dateBox(
+                'Check-out (optional)',
+                _nights < 1 ? 'Filled from days' : _date(_checkOut),
+                Icons.logout_rounded,
+                () => _pickDate(checkOut: true),
               ),
               Row(
                 children: [
@@ -1278,8 +1408,8 @@ class _BookingFormState extends State<_BookingForm> {
                 children: [
                   Expanded(
                     child: _moneyField(
-                      _amount,
-                      'Booking amount ₹',
+                      _perDay,
+                      'Amount per day ₹',
                       Icons.currency_rupee_rounded,
                       (_) => setState(_autoCommission),
                     ),
@@ -1287,27 +1417,24 @@ class _BookingFormState extends State<_BookingForm> {
                   const SizedBox(width: 12),
                   Expanded(
                     child: _moneyField(
-                      _commission,
-                      'OTA commission ₹',
-                      Icons.percent_rounded,
-                      (_) => setState(() => _commissionTyped = true),
-                      helper: OtaStore.commissionPct[_platform] == null
-                          ? null
-                          : '${OtaStore.commissionPct[_platform]}% of amount',
+                      _advance,
+                      'OTA advance ₹',
+                      Icons.payments_outlined,
+                      (_) => setState(() {}),
                     ),
                   ),
                 ],
               ),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 14, left: 4),
-                child: Text(
-                  'Your earning: ${_money((int.tryParse(_amount.text.trim()) ?? 0) - (int.tryParse(_commission.text.trim()) ?? 0))}',
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w700,
-                    color: CustomColors.available,
-                  ),
-                ),
+              _moneyField(
+                _commission,
+                'OTA commission ₹ (total)',
+                Icons.percent_rounded,
+                (_) => setState(() => _commissionTyped = true),
+                helper: OtaStore.commissionPct[_platform] == null
+                    ? null
+                    : '${_pctText(OtaStore.commissionPct[_platform]!)}% of total amount',
               ),
+              _bill(),
               _field(
                 _notes,
                 'Notes (optional)',
@@ -1354,6 +1481,7 @@ typedef OtaRow = ({
   int commission,
   int toReceive,
   int received,
+  int atHotel,
 });
 
 /// Bookings, nights, amount, commission and earning per OTA for check-ins
@@ -1382,25 +1510,26 @@ class OtaStats {
 
   static OtaStats of(DateTime? from, DateTime? to) {
     final map = <String, List<int>>{
-      for (final p in OtaStore.platforms) p: [0, 0, 0, 0, 0, 0],
+      for (final p in OtaStore.platforms) p: [0, 0, 0, 0, 0, 0, 0],
     };
     for (final b in OtaStore.bookings) {
       if (!_inRange(b, from, to)) continue;
-      final r = map.putIfAbsent(b.platform, () => [0, 0, 0, 0, 0, 0]);
+      final r = map.putIfAbsent(b.platform, () => [0, 0, 0, 0, 0, 0, 0]);
       r[0]++;
       r[1] += b.days;
       r[2] += b.amount;
       r[3] += b.commission;
-      r[b.received ? 5 : 4] += b.earning;
+      r[b.received ? 5 : 4] += b.payout;
+      r[6] += b.atHotel;
     }
     var toReceive = 0;
     var received = 0;
     for (final b in OtaStore.bookings) {
       if (!_inRange(b, from, to)) continue;
       if (b.received) {
-        received += b.earning;
+        received += b.payout;
       } else {
-        toReceive += b.earning;
+        toReceive += b.payout;
       }
     }
     final rows = <OtaRow>[
@@ -1413,6 +1542,7 @@ class OtaStats {
           commission: e.value[3],
           toReceive: e.value[4],
           received: e.value[5],
+          atHotel: e.value[6],
         ),
     ]..sort((a, b) => (b.amount - b.commission).compareTo(a.amount - a.commission));
     return OtaStats(rows)
@@ -1488,13 +1618,13 @@ class OtaEarningCard extends StatelessWidget {
             child: Row(
               children: [
                 _OtaNumber(
-                  _money(stats.toReceive),
-                  'To receive from OTA',
+                  _money(stats.toReceive.abs()),
+                  stats.toReceive < 0 ? 'To pay OTA' : 'To receive from OTA',
                   color: CustomColors.cleaning,
                 ),
                 _OtaNumber(
-                  _money(stats.received),
-                  'Received from OTA',
+                  _money(stats.received.abs()),
+                  stats.received < 0 ? 'Paid to OTA' : 'Received from OTA',
                   color: CustomColors.available,
                 ),
               ],
@@ -1593,9 +1723,17 @@ class _OtaRowCard extends StatelessWidget {
           const SizedBox(height: 8),
           Row(
             children: [
-              cell('To receive', r.toReceive, CustomColors.cleaning),
-              cell('Received', r.received, CustomColors.available),
-              const Expanded(child: SizedBox()),
+              cell(
+                r.toReceive < 0 ? 'To pay OTA' : 'To receive',
+                r.toReceive.abs(),
+                CustomColors.cleaning,
+              ),
+              cell(
+                r.received < 0 ? 'Paid to OTA' : 'Received',
+                r.received.abs(),
+                CustomColors.available,
+              ),
+              cell('Guest pays at hotel', r.atHotel, null),
             ],
           ),
           const SizedBox(height: 8),
