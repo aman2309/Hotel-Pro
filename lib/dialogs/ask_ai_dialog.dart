@@ -76,7 +76,7 @@ class _AskAiPageState extends State<_AskAiPage> {
       _tts.setCompletionHandler(done);
       _tts.setCancelHandler(done);
       _tts.setErrorHandler((_) => done());
-      await _tts.setSpeechRate(kIsWeb ? 0.8 : 0.4);
+      await _tts.setSpeechRate(kIsWeb ? 0.7 : 0.35);
       await _tts.setPitch(1.0);
     } catch (_) {}
   }
@@ -89,14 +89,110 @@ class _AskAiPageState extends State<_AskAiPage> {
     await prefs.setBool(_speakKey, on);
   }
 
+  static const _hinglish = {
+    'hai', 'hain', 'ka', 'ki', 'ke', 'ko', 'se', 'aur', 'aaj', 'kal', 'abhi',
+    'mein', 'nahi', 'nahin', 'kitna', 'kitne', 'kitni', 'liye', 'karo',
+    'karein', 'kul', 'baaki', 'hua', 'hue', 'hui', 'aap', 'aapke', 'koi',
+    'par', 'tha', 'rupaye',
+  };
+
+  /// Hindi letters, or Hindi written in English letters.
+  static bool _isHindi(String text) {
+    if (text.runes.any((r) => r >= 0x0900 && r <= 0x097F)) return true;
+    final words = text.toLowerCase().split(RegExp('[^a-z]+'));
+    return words.where(_hinglish.contains).length >= 2;
+  }
+
+  static const _monthNames = [
+    'January', 'February', 'March', 'April', 'May', 'June', 'July',
+    'August', 'September', 'October', 'November', 'December',
+  ];
+
+  /// The answer as it should be read out: amounts and dates in words the
+  /// voice says properly, no symbols, and a pause after each line.
+  static String _spoken(String text, {required bool hindi}) {
+    final rupees = hindi ? 'रुपये' : 'rupees';
+    return text
+        // 1,25,000 → 125000 and 500.00 → 500
+        .replaceAll(RegExp(r'(?<=\d),(?=\d)'), '')
+        .replaceAll(RegExp(r'(?<=\d)\.00?(?!\d)'), '')
+        .replaceAllMapped(
+          RegExp(r'(?:₹|\bRs\.?|\bINR)\s*(-?\d+(?:\.\d+)?)', caseSensitive: false),
+          (m) => '${m[1]} $rupees',
+        )
+        .replaceAllMapped(RegExp(r'\b(\d{1,2})[-/](\d{1,2})[-/](\d{4})\b'), (m) {
+          final month = int.parse(m[2]!);
+          return month < 1 || month > 12
+              ? m[0]!
+              : '${int.parse(m[1]!)} ${_monthNames[month - 1]} ${m[3]}';
+        })
+        .replaceAll('%', ' percent')
+        .replaceAll('&', hindi ? ' और ' : ' and ')
+        // List marks at the start of a line, then markdown and emoji.
+        .replaceAll(RegExp(r'^\s*[-•*]\s+', multiLine: true), '')
+        .replaceAll(RegExp(r'[*#_`|•→]'), ' ')
+        .replaceAll(
+          RegExp(r'[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]', unicode: true),
+          '',
+        )
+        .replaceAll(RegExp(r'\s+[-–—]\s+'), ', ')
+        .split('\n')
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .map((line) => RegExp(r'[.!?।:,]$').hasMatch(line) ? line : '$line.')
+        .join(' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  final Map<String, Map<String, String>> _voices = {};
+
+  /// The most natural voice this phone or browser has for [locale].
+  Future<Map<String, String>?> _bestVoice(String locale) async {
+    final known = _voices[locale];
+    if (known != null) return known;
+    final all = await _tts.getVoices;
+    if (all is! List) return null;
+    Map<String, String>? best;
+    var bestScore = -1;
+    for (final v in all.whereType<Map>()) {
+      final name = '${v['name'] ?? ''}';
+      final tag = '${v['locale'] ?? ''}';
+      if (tag.replaceAll('_', '-').toLowerCase() != locale.toLowerCase()) {
+        continue;
+      }
+      if ('${v['features'] ?? ''}'.contains('notInstalled')) continue;
+      final n = name.toLowerCase();
+      var score = switch ('${v['quality'] ?? ''}') {
+        'very high' => 4,
+        'high' => 3,
+        'normal' => 2,
+        _ => 0,
+      };
+      if (RegExp('natural|neural|premium|enhanced|online').hasMatch(n)) {
+        score += 10;
+      }
+      if (n.contains('google')) score += 5;
+      if (n.contains('network')) score += 2;
+      if (score > bestScore) {
+        bestScore = score;
+        best = {'name': name, 'locale': tag};
+      }
+    }
+    if (best != null) _voices[locale] = best;
+    return best;
+  }
+
   Future<void> _say(String text) async {
-    final clean = text.replaceAll(RegExp(r'[*#_`]'), '').trim();
+    final hindi = _isHindi(text);
+    final clean = _spoken(text, hindi: hindi);
     if (clean.isEmpty) return;
     try {
       await _tts.stop();
-      // Hindi letters: Hindi voice. Hinglish / English: Indian English voice.
-      final hindi = clean.runes.any((r) => r >= 0x0900 && r <= 0x097F);
-      await _tts.setLanguage(hindi ? 'hi-IN' : 'en-IN');
+      // Hindi and Hinglish: Hindi voice. English: Indian English voice.
+      final voice = await _bestVoice(hindi ? 'hi-IN' : 'en-IN');
+      await _tts.setLanguage(hindi && voice != null ? 'hi-IN' : 'en-IN');
+      if (voice != null) await _tts.setVoice(voice);
       if (mounted) setState(() => _speaking = text);
       await _tts.speak(clean);
     } catch (_) {
