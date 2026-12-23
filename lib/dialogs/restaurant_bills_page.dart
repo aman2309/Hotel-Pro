@@ -7,6 +7,7 @@ import 'package:pdf/widgets.dart' as pw;
 
 import '../services/document_output.dart';
 import '../services/pdf_text.dart';
+import '../models/room.dart';
 import '../stores/hotel_settings_store.dart';
 import '../stores/restaurant_bill_store.dart';
 import '../theme/custom_colors.dart';
@@ -79,7 +80,10 @@ Future<bool> _deleteBill(BuildContext context, RestaurantBill bill) async {
 
 // ---------------------------------------------------------------- PDF
 
-Future<Uint8List> restaurantBillPdf(RestaurantBill bill) async {
+Future<Uint8List> restaurantBillPdf(
+  RestaurantBill bill, {
+  bool roomFood = false,
+}) async {
   final theme = await PdfText.theme();
   final pdf = pw.Document(theme: theme);
   final names = <int, pw.Widget>{};
@@ -146,12 +150,18 @@ Future<Uint8List> restaurantBillPdf(RestaurantBill bill) async {
           pw.SizedBox(height: 4),
           pw.Center(
             child: pw.Text(
-              bill.isOpen ? 'RESTAURANT BILL (UNPAID)' : 'RESTAURANT BILL',
+              roomFood
+                  ? 'ROOM FOOD BILL'
+                  : bill.isOpen
+                  ? 'RESTAURANT BILL (UNPAID)'
+                  : 'RESTAURANT BILL',
               style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold),
             ),
           ),
           line(),
-          row('Bill No: ${bill.billNo}', 'Table: ${bill.table}'),
+          roomFood
+              ? row(bill.table, '')
+              : row('Bill No: ${bill.billNo}', 'Table: ${bill.table}'),
           row(_date(billed), _time(billed)),
           if (guest != null) guest,
           if (bill.mobile.trim().isNotEmpty)
@@ -198,6 +208,15 @@ Future<Uint8List> restaurantBillPdf(RestaurantBill bill) async {
             ],
           ),
           if (!bill.isOpen) row('Paid by', bill.paymentMode),
+          if (roomFood) ...[
+            pw.SizedBox(height: 6),
+            pw.Center(
+              child: pw.Text(
+                'Included in the room bill. Pay at checkout.',
+                style: small,
+              ),
+            ),
+          ],
           pw.SizedBox(height: 8),
           pw.Center(child: pw.Text('Thank you! Visit again.', style: small)),
         ],
@@ -226,6 +245,185 @@ Future<void> shareRestaurantBill(BuildContext context, RestaurantBill bill) asyn
     );
   } catch (e) {
     if (context.mounted) _snack(context, 'Could not share: $e');
+  }
+}
+
+// ---------------------------------------------------- Room food bill
+
+/// Restaurant food on a room's bill.
+List<Map<String, dynamic>> roomFoodOf(Room room) => [
+  for (final c in room.charges)
+    if (c['type'] == 'food') c,
+];
+
+int roomFoodTotal(Room room) => roomFoodOf(
+  room,
+).fold(0, (t, c) => t + Room.extraChargeInt(c['amount']));
+
+/// The room's food as a printable bill: same items joined, no GST or service
+/// charge, so it matches what the room bill has.
+RestaurantBill _roomFoodBill(Room room) {
+  final items = <RestaurantBillItem>[];
+  for (final c in roomFoodOf(room)) {
+    final amount = Room.extraChargeInt(c['amount']);
+    var qty = Room.extraChargeInt(c['quantity']);
+    var rate = Room.extraChargeInt(c['rate']);
+    if (qty < 1 || rate * qty != amount) {
+      qty = 1;
+      rate = amount;
+    }
+    final name = '${c['name'] ?? 'Food'}';
+    final same = items.where((i) => i.name == name && i.rate == rate);
+    if (same.isEmpty) {
+      items.add(
+        RestaurantBillItem(
+          code: Room.extraChargeInt(c['code']),
+          name: name,
+          rate: rate,
+          quantity: qty,
+        ),
+      );
+    } else {
+      same.first.quantity += qty;
+    }
+  }
+  return RestaurantBill(
+    id: '',
+    billNo: 0,
+    table: 'Room ${room.roomNumber}',
+    items: items,
+    createdAtMs: DateTime.now().millisecondsSinceEpoch,
+    guestName: room.guestName,
+    mobile: room.mobile,
+  );
+}
+
+/// View, print or share the food served to a booked room. The food is paid
+/// with the room bill, so there is nothing to settle here.
+class RoomFoodBillPage extends StatelessWidget {
+  const RoomFoodBillPage({super.key, required this.room});
+  final Room room;
+
+  Future<void> _output(BuildContext context, {required bool share}) async {
+    try {
+      final bytes = await restaurantBillPdf(_roomFoodBill(room), roomFood: true);
+      final name = 'Room_${room.roomNumber}_Food_Bill.pdf';
+      share
+          ? await DocumentOutput.sharePdf(bytes, filename: name)
+          : await DocumentOutput.printPdf(bytes, name: name);
+    } catch (e) {
+      if (context.mounted) _snack(context, 'Could not make the bill: $e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final food = roomFoodOf(room);
+    return Scaffold(
+      backgroundColor: CustomColors.background,
+      appBar: AppBar(
+        backgroundColor: CustomColors.background,
+        foregroundColor: CustomColors.text,
+        title: Text(
+          'Room ${room.roomNumber} · food bill',
+          style: const TextStyle(fontWeight: FontWeight.w700),
+        ),
+      ),
+      bottomNavigationBar: food.isEmpty
+          ? null
+          : SafeArea(
+              child: Center(
+                heightFactor: 1,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 720),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: CustomButton.outlineIcon(
+                            onPressed: () => _output(context, share: true),
+                            icon: const Icon(Icons.share_rounded),
+                            label: const Text('Share'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: CustomButton.icon(
+                            onPressed: () => _output(context, share: false),
+                            icon: const Icon(Icons.print_rounded),
+                            label: const Text('Print'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+      body: food.isEmpty
+          ? const Center(child: Text('No food added to this room yet.'))
+          : Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 720),
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                  children: [
+                    Text(
+                      '${room.guestName.trim().isEmpty ? 'Guest' : room.guestName}'
+                      ' · paid with the room bill at checkout',
+                      style: const TextStyle(color: CustomColors.muted),
+                    ),
+                    const SizedBox(height: 10),
+                    for (final c in food)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          '${c['name'] ?? 'Food'}',
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: Text(
+                          [
+                            '₹${Room.extraChargeInt(c['rate'])} × ${Room.extraChargeInt(c['quantity'])}',
+                            if (DateTime.tryParse('${c['addedAt']}')
+                                case final at?)
+                              '${_date(at)} ${_time(at)}',
+                          ].join(' · '),
+                        ),
+                        trailing: Text(
+                          '₹${Room.extraChargeInt(c['amount'])}',
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    const Divider(height: 24),
+                    Row(
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            'Total',
+                            style: TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          '₹${roomFoodTotal(room)}',
+                          style: const TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+    );
   }
 }
 

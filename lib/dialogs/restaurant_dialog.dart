@@ -83,8 +83,13 @@ class _Target {
 }
 
 class _RestaurantPage extends StatefulWidget {
-  const _RestaurantPage({required this.target, required this.addToRoom});
+  const _RestaurantPage({
+    required this.target,
+    required this.addToRoom,
+    required this.bookedRooms,
+  });
   final _Target target;
+  final List<Room> Function() bookedRooms;
   final AddFoodToRoom addToRoom;
 
   @override
@@ -385,6 +390,14 @@ class _RestaurantPageState extends State<_RestaurantPage> {
     _snack('₹$total food added to ${target.label}.');
   }
 
+  /// The picked room as it is now: a sync replaces the room objects.
+  Room? get _liveRoom {
+    for (final r in widget.bookedRooms()) {
+      if (r.roomNumber == widget.target.room?.roomNumber) return r;
+    }
+    return null;
+  }
+
   void _openBill() {
     final open = RestaurantBillStore.openBillFor(widget.target.table ?? '');
     if (open == null) return;
@@ -444,6 +457,24 @@ class _RestaurantPageState extends State<_RestaurantPage> {
           ],
         ),
         actions: [
+          if (_liveRoom case final room? when roomFoodOf(room).isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: _R.tomato,
+                  foregroundColor: Colors.white,
+                  visualDensity: VisualDensity.compact,
+                ),
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => RoomFoodBillPage(room: room),
+                  ),
+                ),
+                icon: const Icon(Icons.receipt_long_rounded, size: 18),
+                label: Text('Bill ₹${roomFoodTotal(room)}'),
+              ),
+            ),
           if (target.table != null)
             ValueListenableBuilder<List<RestaurantBill>>(
               valueListenable: RestaurantBillStore.bills,
@@ -1163,7 +1194,13 @@ class _ServePickerPageState extends State<_ServePickerPage> {
 
   void _start(_Target target) {
     _search.clear();
-    _push(_RestaurantPage(target: target, addToRoom: widget.addToRoom));
+    _push(
+      _RestaurantPage(
+        target: target,
+        addToRoom: widget.addToRoom,
+        bookedRooms: widget.bookedRooms,
+      ),
+    );
   }
 
   void _openBill(RestaurantBill bill) =>
@@ -1536,7 +1573,11 @@ class _ServePickerPageState extends State<_ServePickerPage> {
                 icon: Icons.bed_rounded,
                 color: _R.berry,
                 tint: _R.berryTint,
+                badge: roomFoodOf(r).isNotEmpty,
                 onTap: () => _start(_Target.room(r)),
+                onLongPress: roomFoodOf(r).isEmpty
+                    ? null
+                    : () => _push(RoomFoodBillPage(room: r)),
               ),
           ]),
   );

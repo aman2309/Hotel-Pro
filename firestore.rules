@@ -105,6 +105,16 @@ service cloud.firestore {
         && request.resource.data.items.size() <= 100;
     }
 
+    // Questions and answers for Ask AI, managed by the super admin. Hotels get
+    // them only through the askHotelAi function.
+    match /appConfig/aiAnswers {
+      allow read: if isAdmin();
+      allow write: if isAdmin()
+        && request.resource.data.keys().hasOnly(['items', 'updatedAt'])
+        && request.resource.data.items is list
+        && request.resource.data.items.size() <= 100;
+    }
+
     match /adminAuditLogs/{entryId} {
       allow read: if isAdmin();
       allow write: if false;

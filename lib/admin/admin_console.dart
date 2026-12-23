@@ -1,3 +1,4 @@
+import 'admin_ai_answers_page.dart';
 import 'admin_plans_page.dart';
 import 'admin_tutorials_page.dart';
 import 'admin_referral_page.dart';
@@ -51,6 +52,7 @@ class _AdminConsoleState extends State<AdminConsole> {
     ('Plans & contact', Icons.workspace_premium_outlined),
     ('Tutorials', Icons.smart_display_outlined),
     ('Refer & earn', Icons.card_giftcard_outlined),
+    ('AI answers', Icons.auto_awesome_outlined),
   ];
   static const _collections = [
     'rooms',
@@ -1640,7 +1642,8 @@ class _AdminConsoleState extends State<AdminConsole> {
             3 => _auditPage(),
             4 => const AdminPlansPage(),
             5 => const AdminTutorialsPage(),
-            _ => const AdminReferralPage(),
+            6 => const AdminReferralPage(),
+            _ => const AdminAiAnswersPage(),
           };
     return Scaffold(
       drawer: wide ? null : Drawer(child: _navigation(false)),
