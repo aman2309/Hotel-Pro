@@ -76,7 +76,7 @@ class _AskAiPageState extends State<_AskAiPage> {
       _tts.setCompletionHandler(done);
       _tts.setCancelHandler(done);
       _tts.setErrorHandler((_) => done());
-      await _tts.setSpeechRate(kIsWeb ? 1.0 : 0.5);
+      await _tts.setSpeechRate(kIsWeb ? 0.8 : 0.4);
       await _tts.setPitch(1.0);
     } catch (_) {}
   }
