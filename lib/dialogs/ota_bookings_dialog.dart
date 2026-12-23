@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../stores/ota_store.dart';
 import '../theme/custom_colors.dart';
 import '../widgets/hotel_ui.dart';
+import 'ota_history_page.dart';
 
 /// Full-screen OTA bookings: the hotel's OTAs (OYO, Goibibo…) and a simple
 /// record of bookings from each — guest, booking ID, dates, nights, amount.
@@ -82,6 +83,10 @@ String _money(int v) {
   if (rest.isNotEmpty) parts.insert(0, rest);
   return '₹${parts.join(',')},$last';
 }
+
+/// Same date and money text for the OTA history page and its PDF.
+String otaDate(DateTime d) => _date(d);
+String otaMoney(int v) => _money(v);
 
 const _palette = [
   Color(0xFFE53935), Color(0xFF1E88E5), Color(0xFFFB8C00), Color(0xFF3949AB),
@@ -1501,7 +1506,7 @@ class OtaStats {
   int toReceive = 0;
   int received = 0;
 
-  static bool _inRange(OtaBooking b, DateTime? from, DateTime? to) {
+  static bool inRange(OtaBooking b, DateTime? from, DateTime? to) {
     final day = DateUtils.dateOnly(b.checkIn);
     if (from != null && day.isBefore(DateUtils.dateOnly(from))) return false;
     if (to != null && day.isAfter(DateUtils.dateOnly(to))) return false;
@@ -1513,7 +1518,7 @@ class OtaStats {
       for (final p in OtaStore.platforms) p: [0, 0, 0, 0, 0, 0, 0],
     };
     for (final b in OtaStore.bookings) {
-      if (!_inRange(b, from, to)) continue;
+      if (!inRange(b, from, to)) continue;
       final r = map.putIfAbsent(b.platform, () => [0, 0, 0, 0, 0, 0, 0]);
       r[0]++;
       r[1] += b.days;
@@ -1525,7 +1530,7 @@ class OtaStats {
     var toReceive = 0;
     var received = 0;
     for (final b in OtaStore.bookings) {
-      if (!_inRange(b, from, to)) continue;
+      if (!inRange(b, from, to)) continue;
       if (b.received) {
         received += b.payout;
       } else {
@@ -1571,8 +1576,11 @@ class OtaStats {
 
 /// Totals and per-OTA earning for [stats]; used by Reports and Analytics.
 class OtaEarningCard extends StatelessWidget {
-  const OtaEarningCard({super.key, required this.stats});
+  const OtaEarningCard({super.key, required this.stats, this.from, this.to});
   final OtaStats stats;
+
+  /// Dates of [stats] (null = all time); an OTA's history opens on them.
+  final DateTime? from, to;
 
   @override
   Widget build(BuildContext context) {
@@ -1639,7 +1647,7 @@ class OtaEarningCard extends StatelessWidget {
                 style: TextStyle(fontSize: 12.5, color: CustomColors.muted),
               ),
             ),
-          for (final r in rows) _OtaRowCard(row: r, top: top),
+          for (final r in rows) _OtaRowCard(row: r, top: top, from: from, to: to),
         ],
       ),
     );
@@ -1648,7 +1656,13 @@ class OtaEarningCard extends StatelessWidget {
 
 /// One OTA: bookings, amount, its commission, our share, still to come.
 class _OtaRowCard extends StatelessWidget {
-  const _OtaRowCard({required this.row, required this.top});
+  const _OtaRowCard({
+    required this.row,
+    required this.top,
+    this.from,
+    this.to,
+  });
+  final DateTime? from, to;
   final OtaRow row;
   final int top;
 
@@ -1748,6 +1762,20 @@ class _OtaRowCard extends StatelessWidget {
               color: color,
             ),
           ),
+          const SizedBox(height: 4),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: () => showOtaHistory(
+                context,
+                platform: r.platform,
+                from: from,
+                to: to,
+              ),
+              icon: const Icon(Icons.history_rounded, size: 18),
+              label: const Text('View history'),
+            ),
+          ),
         ],
       ),
     );
@@ -1774,7 +1802,7 @@ class OtaReportSection extends StatelessWidget {
             child: const Text('Open'),
           ),
         ),
-        OtaEarningCard(stats: OtaStats.of(from, to)),
+        OtaEarningCard(stats: OtaStats.of(from, to), from: from, to: to),
       ],
     );
   }
@@ -1824,7 +1852,7 @@ class _OtaAnalyticsViewState extends State<OtaAnalyticsView> {
           ],
         ),
         const SizedBox(height: 12),
-        OtaEarningCard(stats: stats),
+        OtaEarningCard(stats: stats, from: from, to: to),
         const CustomSectionTitle('Earning · last 6 months'),
         CustomSurface(
           padding: const EdgeInsets.fromLTRB(12, 16, 12, 12),
