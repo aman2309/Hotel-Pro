@@ -272,7 +272,7 @@ Future<bool?> showBookingDialog(
                 if (dialogContext.mounted) {
                   showAppToast(
                     dialogContext,
-                    'Could not open camera or gallery. Check photo permissions and try again.',
+                    'Could not open camera or gallery. Please try again.',
                   );
                 }
                 debugPrint('[BOOKING] Photo picker failed: $error');

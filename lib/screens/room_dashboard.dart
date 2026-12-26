@@ -20,6 +20,8 @@ import '../services/hotel_sync_plan.dart';
 import '../dialogs/booking_view_dialog.dart';
 import '../dialogs/cancel_future_booking_sheet.dart';
 import '../dialogs/contact_us_dialog.dart';
+import '../dialogs/delete_account_dialog.dart';
+import '../widgets/settings_footer.dart' show openExternalLink, privacyPolicyLink;
 import '../widgets/membership_plans_list.dart';
 import '../widgets/tutorials_list.dart';
 import '../dialogs/bill_preview_dialog.dart';
@@ -2002,6 +2004,8 @@ class _RoomDashboardState extends State<RoomDashboard>
         'contact',
         'plans',
         'tutorials',
+        'privacy',
+        'deleteAccount',
       }.contains(action)) {
         await _handleMenuAction(action);
       } else if (action == 'restaurant') {
@@ -2030,6 +2034,28 @@ class _RoomDashboardState extends State<RoomDashboard>
         );
       }
     }
+  }
+
+  /// Signs out on this device and goes back to the login screen.
+  Future<void> _leaveHotel() async {
+    _cloudPoll?.cancel();
+    await HotelCloudSyncService.instance.retainDataForNextLogin();
+    await PhoneAuthService.instance.signOutAuthOnly();
+    HotelDataBuffer.clearSession();
+    BillStore.bills.clear();
+    CustomerStore.customers.clear();
+    ExpenseStore.expenses.clear();
+    if (!mounted) return;
+    if (kIsWeb) {
+      Navigator.of(context).popUntil((route) => route.isFirst);
+      return;
+    }
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute<void>(
+        builder: (_) => const CloudGate(firebaseReady: true),
+      ),
+      (_) => false,
+    );
   }
 
   Future<void> _handleMenuAction(String action) async {
@@ -2072,26 +2098,15 @@ class _RoomDashboardState extends State<RoomDashboard>
           ),
         );
         if (leave != true || !mounted) return;
-        _cloudPoll?.cancel();
-        {
-          await HotelCloudSyncService.instance.retainDataForNextLogin();
-          await PhoneAuthService.instance.signOutAuthOnly();
-          HotelDataBuffer.clearSession();
-          BillStore.bills.clear();
-          CustomerStore.customers.clear();
-          ExpenseStore.expenses.clear();
-        }
+        await _leaveHotel();
+        break;
+      case "privacy":
+        await openExternalLink(privacyPolicyLink);
+        break;
+      case "deleteAccount":
+        if (!await showDeleteAccountDialog(context)) return;
         if (!mounted) return;
-        if (kIsWeb) {
-          Navigator.of(context).popUntil((route) => route.isFirst);
-          return;
-        }
-        Navigator.of(context).pushAndRemoveUntil(
-          MaterialPageRoute<void>(
-            builder: (_) => const CloudGate(firebaseReady: true),
-          ),
-          (_) => false,
-        );
+        await _leaveHotel();
         break;
       case "add":
         await addRoom();

@@ -10,6 +10,8 @@ import 'hotel_ui.dart';
 
 const String hotelProWebLink = 'https://hotelpro.79folds.com/';
 const String hotelProWebLabel = 'hotelpro.79folds.com';
+const String privacyPolicyLink =
+    'https://hotelpro.79folds.com/privacy-policy.html';
 const String developerLink = 'https://79folds.com/';
 
 Future<void> openExternalLink(String url) =>

@@ -12,7 +12,12 @@ async function deleteHotel(db, actor, input, deletePhotos) {
       id === '.' || id === '..' || input.confirmHotelId !== id) {
     throw Error('Confirm the exact hotel before deleting.');
   }
+  return removeHotel(db, id, deletePhotos, {actorUid: actor.uid, action: 'hotel-deleted', keepName: true});
+}
 
+/// The deletion itself; callers check who may do it. Also used when an owner
+/// deletes their own account (the hotel name is then not kept in the log).
+async function removeHotel(db, id, deletePhotos, {actorUid, action, keepName = false}) {
   const ref = db.collection('businesses').doc(id);
   const snapshot = await ref.get();
   const owners = new Set();
@@ -50,12 +55,12 @@ async function deleteHotel(db, actor, input, deletePhotos) {
   }
   batch.delete(ref);
   batch.create(db.collection('adminAuditLogs').doc(), {
-    actorUid: actor.uid, hotelId: id, action: 'hotel-deleted',
-    hotelName: snapshot.exists ? snapshot.get('businessName') || null : null,
+    actorUid, hotelId: id, action,
+    hotelName: keepName && snapshot.exists ? snapshot.get('businessName') || null : null,
     ownerUids: [...owners], createdAt: FieldValue.serverTimestamp(),
   });
   await batch.commit();
   return {hotelId: id, deleted: true};
 }
 
-module.exports = {deleteHotel};
+module.exports = {deleteHotel, removeHotel};

@@ -208,9 +208,9 @@ const APP_GUIDE = `Hotel Pro app guide (Android app and web app hotelpro.79folds
 - Reports: collection, room revenue, extra charges, GST and payment-mode totals for today, a date or a date range.
 - Expenses: add daily expenses with category, description, amount and payment mode.
 - Restaurant (optional): turn on in Settings > Restaurant. Make a menu with categories and items (each item has a short code like 101). Search an item by name or code, choose quantity and the room; it is added to that room's bill. On the web: type a code, press Enter, enter quantity, Enter, type room number, Enter.
-- Settings: Edit hotel information (name, address, mobile, GST number and rate, etc.), add/edit/delete rooms, Restaurant on/off, Refer & earn, Membership plans, Tutorials (videos), Contact us.
+- Settings: Edit hotel information (name, address, mobile, GST number and rate, etc.), add/edit/delete rooms, Restaurant on/off, Refer & earn, Privacy policy, Delete account, Tutorials (videos), Contact us.
 - Room status: after checkout a room can go to Cleaning; mark it available again when ready. A room can be Closed with a reason (repair etc.).
-- Membership: new hotels get a free trial. To continue, buy a plan from Membership plans / Contact us and enter the license key in the membership screen.
+- Membership: new hotels get a free trial. To continue, enter your license key in the membership screen (tap the membership card in Settings). For help use Contact us. Do not give prices or tell the owner where to buy.
 - Refer & earn: share your code on WhatsApp. When a new hotel signs up with your code, free days are added to your membership; one reward per month, then it opens again next month.
 - Ask AI: this chat. It answers from your hotel's data (rooms, bookings, payments, bills, expenses of about the last 2 months) and how to use the app.
 - Push notifications tell the owner when a room is booked, updated or checked out.`;

@@ -19,6 +19,10 @@ const DAILY_SENDS_PER_NUMBER = 10;
 const DAILY_SENDS_PER_IP = 40;
 const OTP_COLLECTION = 'loginOtps';
 const IP_COLLECTION = 'loginOtpIps';
+// Demo login for the Google Play review team: fixed code, no SMS, no send limits.
+// The code is not secret, so this number must only ever own demo data.
+const REVIEW_MOBILE = '9999988888';
+const REVIEW_CODE = '1234';
 
 function normalizeMobile(value) {
   const digits = typeof value === 'string' ? value.replace(/\D/g, '') : '';
@@ -72,12 +76,13 @@ async function sendSmsViaGateway({mobile, text, messageId}, fetchImpl = fetch, a
 async function sendLoginOtp({db, mobile: rawMobile, ip, now = Date.now(), sendSms, makeCode = randomCode}) {
   const mobile = normalizeMobile(rawMobile);
   if (!mobile) return {error: 'invalid-mobile'};
+  const isReview = mobile === REVIEW_MOBILE;
   const day = istDay(now);
   const ref = db.collection(OTP_COLLECTION).doc(mobile);
-  const ipRef = ip
+  const ipRef = ip && !isReview
     ? db.collection(IP_COLLECTION).doc(crypto.createHash('sha256').update(String(ip)).digest('hex'))
     : null;
-  const code = makeCode();
+  const code = isReview ? REVIEW_CODE : makeCode();
   const salt = crypto.randomBytes(16).toString('hex');
   const messageId = crypto.randomBytes(8).toString('hex');
 
@@ -85,11 +90,11 @@ async function sendLoginOtp({db, mobile: rawMobile, ip, now = Date.now(), sendSm
     const [snap, ipSnap] = await Promise.all([tx.get(ref), ipRef ? tx.get(ipRef) : null]);
     const data = snap.data() || {};
     const lastSentAt = data.lastSentAt || 0;
-    if (now - lastSentAt < RESEND_COOLDOWN_MS) {
+    if (!isReview && now - lastSentAt < RESEND_COOLDOWN_MS) {
       return {error: 'cooldown', retryAfter: Math.ceil((RESEND_COOLDOWN_MS - (now - lastSentAt)) / 1000)};
     }
     const dayCount = data.day === day ? data.dayCount || 0 : 0;
-    if (dayCount >= DAILY_SENDS_PER_NUMBER) return {error: 'daily-limit'};
+    if (!isReview && dayCount >= DAILY_SENDS_PER_NUMBER) return {error: 'daily-limit'};
     const ipData = ipSnap?.data() || {};
     const ipCount = ipData.day === day ? ipData.count || 0 : 0;
     if (ipRef && ipCount >= DAILY_SENDS_PER_IP) return {error: 'daily-limit'};
@@ -101,6 +106,7 @@ async function sendLoginOtp({db, mobile: rawMobile, ip, now = Date.now(), sendSm
     return {ok: true};
   });
   if (reserved.error) return reserved;
+  if (isReview) return {sent: true, resendAfter: RESEND_COOLDOWN_MS / 1000, expiresIn: OTP_TTL_MS / 1000};
 
   try {
     await sendSms({mobile, text: smsText(code), messageId});
@@ -114,15 +120,14 @@ async function sendLoginOtp({db, mobile: rawMobile, ip, now = Date.now(), sendSm
   return {sent: true, resendAfter: RESEND_COOLDOWN_MS / 1000, expiresIn: OTP_TTL_MS / 1000};
 }
 
-/// Checks the OTP and returns a Firebase custom token for the owner's
-/// phone account. An existing +91 account keeps its uid (and its hotel).
-async function verifyLoginOtp({db, auth, mobile: rawMobile, code, now = Date.now()}) {
+/// Checks the OTP and uses it up. {ok: true} or {error}.
+async function checkLoginOtp({db, mobile: rawMobile, code, now = Date.now()}) {
   const mobile = normalizeMobile(rawMobile);
   if (!mobile) return {error: 'invalid-mobile'};
   if (typeof code !== 'string' || !/^\d{4}$/.test(code)) return {error: 'invalid-code', remaining: null};
   const ref = db.collection(OTP_COLLECTION).doc(mobile);
 
-  const checked = await db.runTransaction(async (tx) => {
+  return db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     const data = snap.data();
     if (!data || !data.hash || !data.salt) return {error: 'expired'};
@@ -147,9 +152,15 @@ async function verifyLoginOtp({db, auth, mobile: rawMobile, code, now = Date.now
     tx.set(ref, {hash: null, salt: null, verifiedAt: now}, {merge: true});
     return {ok: true};
   });
+}
+
+/// Checks the OTP and returns a Firebase custom token for the owner's
+/// phone account. An existing +91 account keeps its uid (and its hotel).
+async function verifyLoginOtp({db, auth, mobile: rawMobile, code, now = Date.now()}) {
+  const checked = await checkLoginOtp({db, mobile: rawMobile, code, now});
   if (checked.error) return checked;
 
-  const phoneNumber = `+91${mobile}`;
+  const phoneNumber = `+91${normalizeMobile(rawMobile)}`;
   let user;
   let isNewUser = false;
   try {
@@ -165,7 +176,7 @@ async function verifyLoginOtp({db, auth, mobile: rawMobile, code, now = Date.now
 }
 
 module.exports = {
-  sendLoginOtp, verifyLoginOtp, sendSmsViaGateway, normalizeMobile, smsText, hashCode,
+  sendLoginOtp, verifyLoginOtp, checkLoginOtp, sendSmsViaGateway, normalizeMobile, smsText, hashCode,
   OTP_TTL_MS, RESEND_COOLDOWN_MS, MAX_VERIFY_ATTEMPTS, DAILY_SENDS_PER_NUMBER,
-  OTP_COLLECTION, TEMPLATE,
+  OTP_COLLECTION, TEMPLATE, REVIEW_MOBILE,
 };

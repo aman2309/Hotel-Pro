@@ -176,6 +176,22 @@ class PhoneAuthService {
     }
   }
 
+  /// Permanently deletes the signed-in owner's hotel and login. [code] is a
+  /// fresh OTP from [sendOtp] to the owner's own number.
+  Future<void> deleteAccount({required String code}) async {
+    try {
+      await FirebaseFunctions.instanceFor(region: 'asia-south1')
+          .httpsCallable(
+            'deleteMyAccount',
+            options: HttpsCallableOptions(timeout: const Duration(minutes: 9)),
+          )
+          .call(<String, dynamic>{'code': code.trim(), 'confirm': 'DELETE'});
+    } catch (error) {
+      _debugOtpError('DELETE_ACCOUNT', error);
+      throw _otpException(error);
+    }
+  }
+
   /// Prints the full server error (code, message, details) to the console.
   static void _debugOtpError(String tag, Object error) {
     if (error is FirebaseFunctionsException) {

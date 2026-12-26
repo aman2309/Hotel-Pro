@@ -36,6 +36,8 @@ String _dateTime(DateTime? d) {
 /// Checked-out stays (bills), newest first. The owner can view, edit the
 /// whole bill or delete it.
 Future<void> showStayHistoryDialog(BuildContext context) async {
+  // Not disposed after the await: the sheet is still animating closed then, and
+  // its search field would rebuild with a disposed controller and crash.
   final search = TextEditingController();
   await showCustomBottomSheet(
     context: context,
@@ -203,7 +205,6 @@ Future<void> showStayHistoryDialog(BuildContext context) async {
       },
     ),
   );
-  search.dispose();
 }
 
 int _grandTotal(BillRecord b) {

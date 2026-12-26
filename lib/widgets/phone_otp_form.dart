@@ -10,6 +10,7 @@ import '../theme/custom_colors.dart';
 import 'custom_button.dart';
 import 'custom_text_field.dart';
 import 'otp_code_boxes.dart';
+import 'settings_footer.dart' show openExternalLink, privacyPolicyLink;
 
 /// Mobile number (+91 fixed) then OTP. Used by the app login, the app
 /// signup page and the hotel web login. Signup also asks owner and hotel
@@ -125,7 +126,7 @@ class PhoneOtpFormState extends State<PhoneOtpForm> {
     setState(() => _error = null);
     _setBusy(true);
     debugPrint(
-      '[OTP_SEND] button pressed mobile=$mobile resend=$resend '
+      '[OTP_SEND] button pressed resend=$resend '
       'signup=${widget.isSignup}',
     );
     try {
@@ -355,6 +356,15 @@ class PhoneOtpFormState extends State<PhoneOtpForm> {
                       textAlign: TextAlign.center,
                     ),
             ),
+            if (!_codeStage)
+              CustomButton.text(
+                onPressed: () => openExternalLink(privacyPolicyLink),
+                child: const Text(
+                  'By continuing you accept our Privacy Policy',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 12),
+                ),
+              ),
             if (_codeStage)
               Padding(
                 padding: const EdgeInsets.only(top: 8),

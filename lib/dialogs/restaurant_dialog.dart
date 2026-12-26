@@ -1058,6 +1058,8 @@ Future<String?> _askText(
   required String label,
   String initial = '',
 }) async {
+  // Not disposed after the await: the sheet is still animating closed then, and
+  // its fields would rebuild with a disposed controller and crash.
   final controller = TextEditingController(text: initial);
   final result = await showCustomBottomSheet<String>(
     context: context,
@@ -1088,12 +1090,13 @@ Future<String?> _askText(
       ],
     ),
   );
-  controller.dispose();
   return result;
 }
 
 /// Returns (name, price) or null when cancelled.
 Future<(String, int)?> _askItem(BuildContext context, MenuItem? item) async {
+  // Not disposed after the await: the sheet is still animating closed then, and
+  // its fields would rebuild with a disposed controller and crash.
   final name = TextEditingController(text: item?.name ?? '');
   final price = TextEditingController(
     text: item == null ? '' : '${item.price}',
@@ -1159,8 +1162,6 @@ Future<(String, int)?> _askItem(BuildContext context, MenuItem? item) async {
       },
     ),
   );
-  name.dispose();
-  price.dispose();
   return result;
 }
 

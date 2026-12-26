@@ -105,6 +105,8 @@ exports.claimHotelByPhone = onCall({region: 'asia-south1', maxInstances: 5}, asy
   const uid = request.auth?.uid;
   const phone = request.auth?.token?.phone_number;
   if (!uid || !phone) throw new HttpsError('unauthenticated', 'Mobile login required');
+  // The review login has a known code, so it must never take over a real hotel.
+  if (phone === `+91${smsOtp.REVIEW_MOBILE}`) return {claimed: false, reason: 'review-login', businessId: null};
   try {
     const result = await claimHotelByPhone(getFirestore(), uid, phone, async (ownerUid) => {
       try {
@@ -158,6 +160,33 @@ exports.adminDeleteHotel = onCall({region: 'asia-south1', maxInstances: 5, timeo
   } catch (error) {
     throw callableError(error);
   }
+});
+// The owner deletes their own hotel and login (Settings > Delete account).
+const {deleteOwnAccount} = require('./account_delete');
+const DELETE_ERRORS = {
+  'mobile-login-required': 'Sign in with your mobile number to delete the account.',
+  'not-confirmed': 'Type DELETE to confirm.',
+  'admin-account': 'This login cannot be deleted from the app.',
+  'not-owner': 'Only the hotel owner can delete this account.',
+};
+exports.deleteMyAccount = onCall({region: 'asia-south1', maxInstances: 5, timeoutSeconds: 540}, async request => {
+  let result;
+  try {
+    result = await deleteOwnAccount({
+      db: getFirestore(), auth: getAuth(), uid: request.auth?.uid,
+      phone: request.auth?.token?.phone_number, code: request.data?.code, confirm: request.data?.confirm,
+      deletePhotos: prefix => getStorage().bucket('yankees-hotel-pro.firebasestorage.app').deleteFiles({prefix, force: true}),
+    });
+  } catch (error) {
+    console.error('deleteMyAccount failed', {uid: request.auth?.uid, message: error?.message});
+    throw new HttpsError('failed-precondition',
+      'Could not finish deleting. Request a new OTP and try again, or contact us.');
+  }
+  if (result.error) {
+    if (DELETE_ERRORS[result.error]) throw new HttpsError('failed-precondition', DELETE_ERRORS[result.error]);
+    throw otpError(result);
+  }
+  return result;
 });
 exports.adminListHotelsV2=adminCall(adminData.listHotels);
 exports.adminHotelDetails=adminCall(adminData.hotelDetails);

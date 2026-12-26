@@ -379,6 +379,8 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
   bool _shown(String action) => switch (action) {
     'restaurant' => HotelSettingsStore.restaurantEnabled,
     'refer' => ReferralService.instance.scheme.value.enabled,
+    // Prices and buying are on the website only (Google Play payments policy).
+    'plans' => kIsWeb,
     _ => true,
   };
 
@@ -1004,7 +1006,9 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
         contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 5),
         leading: Icon(
           icon,
-          color: action == 'logout' ? CustomColors.error : CustomColors.primary,
+          color: action == 'logout' || action == 'deleteAccount'
+              ? CustomColors.error
+              : CustomColors.primary,
         ),
         title: Text(label, style: const TextStyle(fontSize: 14)),
         subtitle: subtitle == null
@@ -1105,6 +1109,18 @@ class _HotelDashboardViewState extends State<HotelDashboardView> {
                       _shown(a.$1),
                 ))
                   _settingsTile(a.$1, a.$2, a.$3),
+                const CustomSectionTitle('Privacy'),
+                _settingsTile(
+                  'privacy',
+                  'Privacy policy',
+                  Icons.privacy_tip_outlined,
+                ),
+                _settingsTile(
+                  'deleteAccount',
+                  'Delete account',
+                  Icons.delete_forever_outlined,
+                  subtitle: 'Remove your hotel, data and login',
+                ),
                 const SizedBox(height: 8),
                 const UseOnLaptopCard(),
                 const AppCreditFooter(),

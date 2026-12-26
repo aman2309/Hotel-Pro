@@ -14,7 +14,7 @@ String membershipBlockedMessage() {
       : ' ${formatLicenseDate(endedAt.toLocal())} ko';
   if (license.activated || license.expiresAt != null) {
     return 'Aapki membership$when khatam ho gayi hai. Booking, checkout ya '
-        'koi bhi badlav save karne ke liye membership renew karein. '
+        'koi bhi badlav save karne ke liye license key daalein. '
         'Aapka purana data safe hai.';
   }
   if (license.cloudView == HotelLicenseView.missing) {
@@ -23,7 +23,7 @@ String membershipBlockedMessage() {
         'Aapka purana data safe hai.';
   }
   return 'Aapka free trial$when khatam ho gaya hai. Booking, '
-      'checkout ya koi bhi badlav save karne ke liye membership lein. '
+      'checkout ya koi bhi badlav save karne ke liye license key daalein. '
       'Aapka purana data safe hai.';
 }
 
@@ -84,7 +84,7 @@ Future<void> showMembershipExpiredDialog(
             FilledButton.icon(
               onPressed: () => Navigator.pop(dialogContext, true),
               icon: const Icon(Icons.key_rounded),
-              label: Text(paid ? 'Renew karein' : 'License key daalein'),
+              label: const Text('License key daalein'),
             ),
           ],
         ),
